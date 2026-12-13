@@ -61,7 +61,7 @@ Go 1.26 or newer is required for the sync server. Java is only needed to regener
 - Existing `localStorage` ledgers migrate atomically once. Original values stay untouched as a recovery source. Malformed records stop migration with a visible error.
 - Dashboard totals and ANTLR chat query the same local engine. The service worker caches every app module, including the parser, runtime, and SQLite WASM, for offline restart.
 - Clearing browser site data removes the local database, checkpoints, and cached app. Export backups. Device-only data is not uploaded automatically, and Google login does not encrypt local or remote ledger data.
-- Personal ledgers support up to 100,000 records (including deletion markers); each amount is at most 999,999,999 cents. Totals remain within JavaScript's safe integer range. USD is the only supported currency.
+- Personal ledgers support up to 200,000 records (including deletion markers); each amount is at most 999,999,999 cents. Totals remain within JavaScript's safe integer range. USD is the only supported currency.
 
 ## Chat language pipeline
 

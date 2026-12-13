@@ -44,7 +44,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	identity, err := auth.New(ctx, projectID)
+	revocationTTL := auth.DefaultRevocationCacheTTL
+	if rawTTL := strings.TrimSpace(os.Getenv("REVOCATION_CACHE_TTL")); rawTTL != "" {
+		if rawTTL == "0" {
+			revocationTTL = 0
+		} else {
+			parsedTTL, parseErr := time.ParseDuration(rawTTL)
+			if parseErr != nil || parsedTTL < 0 {
+				log.Fatal("REVOCATION_CACHE_TTL must be 0 or a non-negative duration (e.g. 60s)")
+			}
+			revocationTTL = parsedTTL
+		}
+	}
+	identity, err := auth.NewWithTTL(ctx, projectID, revocationTTL)
 	if err != nil {
 		log.Fatal(err)
 	}

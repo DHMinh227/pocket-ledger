@@ -15,6 +15,7 @@ import (
 const Version = 1
 const BatchSize = 100
 const PageSize = 500
+const MaxRecords = 200000
 
 type Operation struct {
 	Protocol int                        `json:"protocol"`

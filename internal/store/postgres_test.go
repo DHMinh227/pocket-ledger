@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
@@ -129,5 +130,88 @@ func TestPostgresRetriesConcurrencyIsolationAndPagination(t *testing.T) {
 	pool.Exec(ctx, "DELETE FROM ledger_heads WHERE owner=$1", owner+"-other")
 	if _, err = storage.Sync(ctx, owner, protocol.Request{Protocol: 1, LedgerID: "main", Cursor: "603", Operations: []protocol.Operation{}}); err != ErrCursor {
 		t.Fatal("future cursor should be rejected")
+	}
+}
+
+func TestPrepareOperationsBatchAndCanonicalization(t *testing.T) {
+	op1 := protocol.Operation{
+		Protocol: 1,
+		ID:       "op-1",
+		LedgerID: "main",
+		DeviceID: "00000000-0000-4000-8000-000000000001",
+		RecordID: "rec-1",
+		Clock:    "001700000000000:000001:00000000-0000-4000-8000-000000000001",
+		Kind:     "put",
+		Fields: map[string]json.RawMessage{
+			"amount":   json.RawMessage(" 500 "),
+			"date":     json.RawMessage(` "2026-05-01" `),
+			"category": json.RawMessage(`"Food & drink"`),
+		},
+		Restores: []string{},
+	}
+	op1DuplicateWhitespace := protocol.Operation{
+		Protocol: 1,
+		ID:       "op-1",
+		LedgerID: "main",
+		DeviceID: "00000000-0000-4000-8000-000000000001",
+		RecordID: "rec-1",
+		Clock:    "001700000000000:000001:00000000-0000-4000-8000-000000000001",
+		Kind:     "put",
+		Fields: map[string]json.RawMessage{
+			"category": json.RawMessage(`"Food & drink"`),
+			"date":     json.RawMessage(`"2026-05-01"`),
+			"amount":   json.RawMessage("500"),
+		},
+		Restores: []string{},
+	}
+	op2 := protocol.Operation{
+		Protocol: 1,
+		ID:       "op-2",
+		LedgerID: "main",
+		DeviceID: "00000000-0000-4000-8000-000000000001",
+		RecordID: "rec-2",
+		Clock:    "001700000000000:000002:00000000-0000-4000-8000-000000000001",
+		Kind:     "delete",
+		Fields:   map[string]json.RawMessage{},
+		Restores: []string{},
+	}
+
+	batch, err := prepareOperations([]protocol.Operation{op1, op1DuplicateWhitespace, op2})
+	if err != nil {
+		t.Fatalf("prepareOperations failed: %v", err)
+	}
+	if len(batch.uniqueIDs) != 2 || len(batch.uniqueJSONs) != 2 {
+		t.Fatalf("got %d unique ops, want 2", len(batch.uniqueIDs))
+	}
+	if batch.uniqueIDs[0] != "op-1" || batch.uniqueIDs[1] != "op-2" {
+		t.Fatalf("unexpected uniqueIDs order: %v", batch.uniqueIDs)
+	}
+
+	op1Conflicting := protocol.Operation{
+		Protocol: 1,
+		ID:       "op-1",
+		LedgerID: "main",
+		DeviceID: "00000000-0000-4000-8000-000000000001",
+		RecordID: "rec-1",
+		Clock:    "001700000000000:000001:00000000-0000-4000-8000-000000000001",
+		Kind:     "put",
+		Fields: map[string]json.RawMessage{
+			"amount":   json.RawMessage("999"),
+			"date":     json.RawMessage(`"2026-05-01"`),
+			"category": json.RawMessage(`"Food & drink"`),
+		},
+		Restores: []string{},
+	}
+	if _, err := prepareOperations([]protocol.Operation{op1, op1Conflicting}); !errors.Is(err, ErrOperation) {
+		t.Fatalf("expected ErrOperation on conflicting duplicate ID, got %v", err)
+	}
+}
+
+func TestCapacityLimitParity(t *testing.T) {
+	if protocol.MaxRecords != 200000 {
+		t.Fatalf("protocol.MaxRecords = %d, want 200000", protocol.MaxRecords)
+	}
+	if ErrCapacity.Error() != "ledger has reached 200,000 records" {
+		t.Fatalf("ErrCapacity = %q", ErrCapacity.Error())
 	}
 }

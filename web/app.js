@@ -33,15 +33,23 @@ function readStorage(key) {
 }
 
 let mode = readStorage(preferencesKey) === 'personal' ? 'personal' : 'sample';
-let transactions = [];
+let activeLedgerName = modes[mode];
+const PAGE_SIZE = 100;
+let visibleEntries = new Map();
+let pageCursors = [null];
+let pageIndex = 0;
+let pageTotal = 0;
+let txRenderSeq = 0;
+let periodSeq = 0;
+let chatCtxSeq = 0;
 let personalId = 'personal';
 let ready = false;
 let ledgerComplete = true;
 let sync;
-const database = new LedgerClient();
+const database = new LedgerClient(new URL('./db/worker.js', import.meta.url));
 const activeId = () => mode === 'sample' ? 'sample' : personalId;
 const config = await fetch(new URL('./config.json', import.meta.url)).then((response) => response.json()).catch(() => ({ syncUrl: '', firebase: null }));
-const account = new GoogleAccount(config);
+const account = new GoogleAccount(config, new URL('./vendor/firebase.mjs', import.meta.url).href);
 let period = '';
 let view = 'overview';
 let editingId = null;
@@ -75,12 +83,15 @@ function showNotice(message) {
   noticeTimer = setTimeout(() => { notice.hidden = true; }, 5500);
 }
 
-function syncPeriods(reselect = false) {
+async function syncPeriods(reselect = false) {
+  const id = activeId();
+  const seq = ++periodSeq;
   const currentMonth = localDateKey().slice(0, 7);
-  const recordedMonths = transactions.map(({ date }) => date.slice(0, 7));
+  const recordedMonths = await database.call('distinctMonths', id);
+  if (seq !== periodSeq || id !== activeId()) return;
   const months = [...new Set([currentMonth, ...recordedMonths])].sort().reverse();
   if (reselect || (period && !months.includes(period))) {
-    period = mode === 'sample' && recordedMonths.length ? [...recordedMonths].sort().at(-1) : currentMonth;
+    period = mode === 'sample' && recordedMonths.length ? recordedMonths[0] : currentMonth;
   }
   periodSelect.replaceChildren(
     new Option('All dates', ''),
@@ -159,32 +170,122 @@ function transactionRow(entry, { editable = false, shortDate = false } = {}) {
   return row;
 }
 
-function renderTransactions() {
+async function renderTransactions(pageAction = 'reset') {
   const overview = view === 'overview';
+  const id = activeId();
+  const selectedPeriod = period;
   const type = overview ? 'all' : typeSelect.value;
-  const rows = latestFirst(transactions.filter(
-    (entry) => entry.date.startsWith(period) && (type === 'all' || type === entry.type),
-  ));
+  if (overview || pageAction === 'reset') {
+    pageCursors = [null];
+    pageIndex = 0;
+    pageTotal = 0;
+  } else if (pageAction === 'prev' && pageIndex > 0) {
+    pageIndex -= 1;
+  }
+  const cursor = overview ? null : (pageCursors[pageIndex] ?? null);
+  const seq = ++txRenderSeq;
+  const body = $('transaction-rows');
+  const pagination = $('transactions-pagination');
+
+  if (!ledgerComplete) {
+    visibleEntries = new Map();
+    body.replaceChildren();
+    $('transactions-description').textContent = overview ? 'Your latest income and expenses.' : '0 matching transactions';
+    $('transactions-empty').textContent = 'Connect to finish downloading your complete ledger.';
+    $('transactions-empty').hidden = false;
+    pagination.hidden = true;
+    return;
+  }
+
+  const page = await database.call('listTransactionsPage', id, {
+    prefix: selectedPeriod,
+    type,
+    limit: overview ? 5 : PAGE_SIZE,
+    cursor,
+    includeTotal: !overview && cursor === null,
+  });
+  if (seq !== txRenderSeq || id !== activeId() || selectedPeriod !== period || (view === 'overview') !== overview || (!overview && typeSelect.value !== type)) {
+    return;
+  }
+
+  if (typeof page.total === 'number') pageTotal = page.total;
+  if (!overview && page.hasMore && page.nextCursor) {
+    pageCursors[pageIndex + 1] = page.nextCursor;
+  }
+
+  visibleEntries = new Map(page.rows.map((entry) => [entry.id, entry]));
+  const totalCount = overview ? page.rows.length : pageTotal;
   $('transactions-description').textContent = overview ? 'Your latest income and expenses.' :
-    countLabel(rows.length, 'matching transaction', 'matching transactions');
+    countLabel(totalCount, 'matching transaction', 'matching transactions');
   $('transactions-empty').textContent = type === 'all' ? 'No transactions in this period.' :
     `No ${type === 'income' ? 'income entries' : 'expenses'} in this period.`;
-  $('transactions-empty').hidden = !!rows.length;
-  if (!ledgerComplete) { $('transactions-empty').textContent = 'Connect to finish downloading your complete ledger.'; $('transactions-empty').hidden = false; }
-  const body = $('transaction-rows');
-  body.replaceChildren();
-  const visibleRows = !ledgerComplete ? [] : overview ? rows.slice(0, 5) : rows;
-  for (const entry of visibleRows) {
-    body.append(transactionRow(entry, { editable: true, shortDate: !!period }));
+  $('transactions-empty').hidden = !!page.rows.length;
+
+  const fragment = document.createDocumentFragment();
+  for (const entry of page.rows) {
+    fragment.append(transactionRow(entry, { editable: true, shortDate: !!selectedPeriod }));
+  }
+  body.replaceChildren(fragment);
+
+  if (overview || totalCount <= PAGE_SIZE) {
+    pagination.hidden = true;
+  } else {
+    const start = pageIndex * PAGE_SIZE + 1;
+    const end = pageIndex * PAGE_SIZE + page.rows.length;
+    $('transactions-page-info').textContent = `Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${totalCount.toLocaleString()}`;
+    $('transactions-prev').disabled = pageIndex === 0;
+    $('transactions-next').disabled = !page.hasMore;
+    pagination.hidden = false;
   }
 }
 
-function showMatches(groups) {
+async function showMatches(answerData) {
   const table = $('matches-table');
   for (const body of [...table.tBodies]) body.remove();
-  let entryCount = 0;
-  for (const { label, entries } of groups) {
-    entryCount += entries.length;
+  const id = activeId();
+  const groups = answerData.groups || [];
+  let entryCount = answerData.matchCount ?? 0;
+  let staleLedger = false;
+
+  if (answerData.matches) {
+    entryCount = 0;
+    for (const { label, entries } of answerData.matches) {
+      entryCount += entries.length;
+      const body = table.createTBody();
+      const heading = node('th', '', label);
+      heading.scope = 'rowgroup';
+      heading.colSpan = 4;
+      const headingRow = node('tr', 'match-group');
+      headingRow.append(heading);
+      body.append(headingRow);
+      if (!entries.length) {
+        const blank = node('td', 'match-empty', 'No expenses recorded.');
+        blank.colSpan = 4;
+        body.insertRow().append(blank);
+      }
+      const fragment = document.createDocumentFragment();
+      for (const entry of latestFirst(entries)) fragment.append(transactionRow(entry));
+      body.append(fragment);
+    }
+    $('matches-count').textContent = countLabel(entryCount, 'transaction used in this answer', 'transactions used in this answer');
+    matchesDialog.showModal();
+    return;
+  }
+
+  $('matches-count').textContent = `${countLabel(entryCount, 'transaction used in this answer', 'transactions used in this answer')} · Loading…`;
+  matchesDialog.showModal();
+
+  const initialPages = await Promise.all(
+    groups.map((_, groupIndex) =>
+      database.call('listAnswerMatches', id, answerData.query, { groupIndex, limit: PAGE_SIZE }),
+    ),
+  );
+  if (!matchesDialog.open || id !== activeId()) return;
+
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+    const { label } = groups[groupIndex];
+    const page = initialPages[groupIndex];
+    if (page.opSeq !== answerData.answeredAtOpRowid) staleLedger = true;
     const body = table.createTBody();
     const heading = node('th', '', label);
     heading.scope = 'rowgroup';
@@ -192,21 +293,69 @@ function showMatches(groups) {
     const headingRow = node('tr', 'match-group');
     headingRow.append(heading);
     body.append(headingRow);
-    if (!entries.length) {
+
+    const appendPageRows = (rows) => {
+      const fragment = document.createDocumentFragment();
+      for (const entry of rows) fragment.append(transactionRow(entry));
+      body.append(fragment);
+    };
+
+    if (!page.rows.length) {
       const blank = node('td', 'match-empty', 'No expenses recorded.');
       blank.colSpan = 4;
       body.insertRow().append(blank);
+    } else {
+      appendPageRows(page.rows);
     }
-    for (const entry of latestFirst(entries)) body.append(transactionRow(entry));
+
+    if (page.hasMore && page.nextCursor) {
+      let nextCursor = page.nextCursor;
+      const moreRow = node('tr');
+      const moreCell = node('td', 'matches-more-cell');
+      moreCell.colSpan = 4;
+      const moreButton = node('button', 'button secondary', `Show more (${PAGE_SIZE})`);
+      moreButton.type = 'button';
+      moreButton.addEventListener('click', async () => {
+        moreButton.disabled = true;
+        moreButton.textContent = 'Loading…';
+        try {
+          const nextPage = await database.call('listAnswerMatches', id, answerData.query, {
+            groupIndex,
+            limit: PAGE_SIZE,
+            cursor: nextCursor,
+          });
+          moreRow.remove();
+          appendPageRows(nextPage.rows);
+          if (nextPage.hasMore && nextPage.nextCursor) {
+            nextCursor = nextPage.nextCursor;
+            moreButton.disabled = false;
+            moreButton.textContent = `Show more (${PAGE_SIZE})`;
+            body.append(moreRow);
+          }
+        } catch (error) {
+          moreButton.disabled = false;
+          moreButton.textContent = `Show more (${PAGE_SIZE})`;
+          showNotice(error.message);
+        }
+      });
+      moreCell.append(moreButton);
+      moreRow.append(moreCell);
+      body.append(moreRow);
+    }
   }
-  $('matches-count').textContent = countLabel(entryCount, 'transaction used in this answer', 'transactions used in this answer');
-  matchesDialog.showModal();
+
+  const baseLabel = countLabel(entryCount, 'transaction used in this answer', 'transactions used in this answer');
+  $('matches-count').textContent = staleLedger ? `${baseLabel} · Ledger updated since this answer` : baseLabel;
 }
 
-function renderChatContext() {
-  const expense = [...transactions].reverse().find((entry) => entry.type === 'expense' && entry.date.startsWith(period));
-  const dailyPrompt = expense ? `How much did I spend on ${displayDate(expense.date, true)}?` : 'How much did I spend today?';
-  const month = period || localDateKey().slice(0, 7);
+async function renderChatContext() {
+  const id = activeId();
+  const selectedPeriod = period;
+  const seq = ++chatCtxSeq;
+  const expenseDate = await database.call('latestExpenseDate', id, selectedPeriod);
+  if (seq !== chatCtxSeq || id !== activeId() || selectedPeriod !== period) return;
+  const dailyPrompt = expenseDate ? `How much did I spend on ${displayDate(expenseDate, true)}?` : 'How much did I spend today?';
+  const month = selectedPeriod || localDateKey().slice(0, 7);
   const previousMonth = previousMonthKey(month);
   const prompts = [dailyPrompt, 'How much did I save?', 'What did I spend the most on?'];
   if (validDate(`${previousMonth}-01`)) {
@@ -215,19 +364,19 @@ function renderChatContext() {
   const buttons = prompts.map((prompt) => {
     const button = node('button', 'prompt', prompt);
     button.type = 'button';
-    button.dataset.question = expense && prompt === dailyPrompt ? `How much did I spend on ${expense.date}?` : prompt;
+    button.dataset.question = expenseDate && prompt === dailyPrompt ? `How much did I spend on ${expenseDate}?` : prompt;
     return button;
   });
   $('chat-examples').replaceChildren(...buttons);
-  $('chat-note').textContent = period
-    ? `Spending totals default to ${displayMonth(period)}. Savings and top categories default to all dates.`
+  $('chat-note').textContent = selectedPeriod
+    ? `Spending totals default to ${displayMonth(selectedPeriod)}. Savings and top categories default to all dates.`
     : 'Questions without a date use all dates.';
 }
 
 function render() {
   if (view === 'overview') renderOverview().catch((error) => showNotice(error.message));
-  renderTransactions();
-  renderChatContext();
+  renderTransactions('reset').catch((error) => showNotice(error.message));
+  renderChatContext().catch((error) => showNotice(error.message));
 }
 
 function updateView() {
@@ -249,14 +398,16 @@ function updateView() {
   render();
 }
 
-function renderChatMessage(message, { text, detail, matches }) {
+function renderChatMessage(message, answer) {
+  const { text, detail, matches, matchCount } = answer;
   message.replaceChildren(node('p', '', text));
   if (detail) message.append(node('p', 'message-detail', detail));
-  if (matches?.some(({ entries }) => entries.length)) {
+  const hasMatches = (matchCount && matchCount > 0) || matches?.some(({ entries }) => entries.length);
+  if (hasMatches) {
     const button = node('button', 'button secondary match-button', 'View matching transactions');
     button.type = 'button';
     button.setAttribute('aria-haspopup', 'dialog');
-    button.addEventListener('click', () => showMatches(matches));
+    button.addEventListener('click', () => showMatches(answer).catch((error) => showNotice(error.message)));
     message.append(button);
   }
 }
@@ -283,7 +434,7 @@ async function askQuestion(question) {
 
   let answer;
   try {
-    answer = await database.call('answer', ledgerId, input, selectedMonth, askedAt.toISOString());
+    answer = await database.call('answerLight', ledgerId, input, selectedMonth, askedAt.toISOString());
   } catch (error) {
     console.error('Ledger chat failed to answer.', error);
     answer = { text: 'I couldn’t answer that question. Refresh the page and try again.' };
@@ -317,7 +468,7 @@ function openTransaction(entry) {
   editingBaseline = entry ? structuredClone(entry) : null;
   $('delete-transaction').hidden = !entry;
   $('dialog-title').textContent = entry ? 'Edit transaction' : 'Add transaction';
-  $('dialog-ledger').textContent = modes[mode];
+  $('dialog-ledger').textContent = activeLedgerName || modes[mode];
   const today = localDateKey();
   fields.date.value = entry?.date ?? (period && !today.startsWith(period) ? `${period}-01` : today);
   fields.type.value = entry?.type ?? 'expense';
@@ -332,18 +483,21 @@ function showFormError(message) {
   $('transaction-error').hidden = false;
 }
 
-async function refreshLedger() {
+async function refreshLedger({ reselect = false, render: shouldRender = true } = {}) {
   const id = activeId();
-  const [entries, status] = await Promise.all([database.call('listTransactions', id), database.call('status', id)]);
+  const status = await database.call('status', id);
   if (id !== activeId()) return;
-  transactions = entries;
   ledgerComplete = !status.owner || !!status.ready;
   questionInput.disabled = !ledgerComplete;
   $('chat-form').querySelector('[type="submit"]').disabled = !ledgerComplete;
-  syncPeriods(); render();
+  await syncPeriods(reselect);
+  if (id !== activeId()) return;
+  if (shouldRender) render();
+  activeLedgerName = status.name;
   if (mode === 'personal') modeSelect.querySelector('[value="personal"]').textContent = status.name;
+  const visibleCount = status.visible ?? status.records;
   $('pending-status').textContent = id === 'sample' ? 'Demo entries are separate from your money.' :
-    `${status.pending} ${status.owner ? 'pending upload' : 'saved local changes'} · ${countLabel(entries.length, 'transaction', 'transactions')}`;
+    `${status.pending} ${status.owner ? 'pending upload' : 'saved local changes'} · ${countLabel(visibleCount, 'transaction', 'transactions')}`;
 }
 
 async function commitTransaction(method, args, message, date) {
@@ -388,12 +542,30 @@ $('add-transaction').addEventListener('click', () => { if (ready) openTransactio
 $('close-dialog').addEventListener('click', () => transactionDialog.close());
 $('cancel-dialog').addEventListener('click', () => transactionDialog.close());
 fields.type.addEventListener('change', () => updateFormCategories());
-$('transaction-rows').addEventListener('click', (event) => {
+$('transaction-rows').addEventListener('click', async (event) => {
   const button = event.target.closest('[data-entry-id]');
   if (!button) return;
-  const entry = transactions.find(({ id }) => id === button.dataset.entryId);
+  const entryId = button.dataset.entryId;
+  const entry = visibleEntries.get(entryId) ?? await database.call('getTransaction', activeId(), entryId);
   if (entry) openTransaction(entry);
 });
+$('transactions-prev').addEventListener('click', () => {
+  if (pageIndex > 0) renderTransactions('prev').catch((error) => showNotice(error.message));
+});
+$('transactions-next').addEventListener('click', () => {
+  if (pageCursors[pageIndex + 1]) {
+    pageIndex += 1;
+    renderTransactions('next').catch((error) => showNotice(error.message));
+  }
+});
+let chatWarmupStarted = false;
+function warmUpChat() {
+  if (!ready || chatWarmupStarted) return;
+  chatWarmupStarted = true;
+  database.call('preloadChat').catch(() => { chatWarmupStarted = false; });
+}
+questionInput.addEventListener('focus', warmUpChat, { passive: true });
+$('chat-examples').addEventListener('pointerdown', warmUpChat, { passive: true });
 $('chat-form').addEventListener('submit', (event) => {
   event.preventDefault();
   askQuestion(questionInput.value);
@@ -407,7 +579,7 @@ periodSelect.addEventListener('change', () => {
   period = periodSelect.value;
   render();
 });
-typeSelect.addEventListener('change', renderTransactions);
+typeSelect.addEventListener('change', () => { renderTransactions('reset').catch((error) => showNotice(error.message)); });
 modeSelect.addEventListener('change', async () => {
   mode = modeSelect.value;
   try {
@@ -415,11 +587,12 @@ modeSelect.addEventListener('change', async () => {
   } catch {
     showNotice('This browser couldn’t remember your ledger selection.');
   }
-  try { await database.call('setMode', mode); await refreshLedger(); } catch (error) { showNotice(error.message); return; }
-  typeSelect.value = 'all';
-  syncPeriods(true);
+  try {
+    await database.call('setMode', mode);
+    typeSelect.value = 'all';
+    await refreshLedger({ reselect: true });
+  } catch (error) { showNotice(error.message); return; }
   resetChat();
-  render();
   sync.select(activeId());
 });
 window.addEventListener('hashchange', updateView);
@@ -427,7 +600,10 @@ window.addEventListener('hashchange', updateView);
 async function selectPersonal(id) {
   await database.call('selectPersonal', id);
   personalId = id; mode = 'personal'; modeSelect.value = mode;
-  await refreshLedger(); syncPeriods(true); resetChat(); render(); sync.select(activeId());
+  typeSelect.value = 'all';
+  await refreshLedger({ reselect: true });
+  resetChat();
+  sync.select(activeId());
 }
 
 async function start() {
@@ -449,7 +625,7 @@ async function start() {
     sync = new SyncClient(database, account, config, async (id) => { if (id === activeId()) await refreshLedger(); });
     sync.addEventListener('status', () => { $('sync-status').textContent = sync.message; });
     setupDataPanel({ database, account, sync, config, activeId, selectPersonal, refreshLedger, showNotice });
-    await refreshLedger(); syncPeriods(true); resetChat(); updateView();
+    await refreshLedger({ reselect: true, render: false }); resetChat(); updateView();
     ready = true; $('add-transaction').disabled = false; modeSelect.disabled = false;
     $('data-sync').disabled = false; $('startup-status').hidden = true;
     sync.select(activeId());

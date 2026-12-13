@@ -2,7 +2,7 @@ import { expenseCategories, incomeCategories, validDate } from '../ledger.js';
 
 export const PROTOCOL = 1;
 export const MAX_AMOUNT = 999_999_999;
-export const MAX_RECORDS = 100_000;
+export const MAX_RECORDS = 200_000;
 export const MAX_FUTURE_MS = 300_000;
 export const groups = ['amountCents', 'date', 'description', 'classification'];
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/;
@@ -65,17 +65,38 @@ export function materialize(record) {
 
 /** A join over field versions and deletion sets: commutative, associative, idempotent. */
 export function mergeOperation(record, op) {
-  const next = structuredClone(record || emptyRecord(op.recordId));
+  const base = record || emptyRecord(op.recordId);
+  const values = { ...base.values };
+  if (values.classification) {
+    values.classification = { type: values.classification.type, category: values.classification.category };
+  }
+  const next = {
+    id: base.id,
+    values,
+    versions: { ...base.versions },
+    deletes: [...base.deletes],
+    restored: [...base.restored],
+  };
   for (const [key, value] of Object.entries(op.fields)) {
     if (!next.versions[key] || op.clock > next.versions[key]) {
-      next.values[key] = value;
+      next.values[key] = key === 'classification' ? { type: value.type, category: value.category } : value;
       next.versions[key] = op.clock;
     }
   }
-  if (op.kind === 'delete' && !next.deletes.includes(op.id)) next.deletes.push(op.id);
-  for (const id of op.restores) if (!next.restored.includes(id)) next.restored.push(id);
-  next.deletes.sort();
-  next.restored.sort();
+  let deletesChanged = false;
+  if (op.kind === 'delete' && !next.deletes.includes(op.id)) {
+    next.deletes.push(op.id);
+    deletesChanged = true;
+  }
+  let restoredChanged = false;
+  for (const id of op.restores) {
+    if (!next.restored.includes(id)) {
+      next.restored.push(id);
+      restoredChanged = true;
+    }
+  }
+  if (deletesChanged) next.deletes.sort();
+  if (restoredChanged) next.restored.sort();
   return next;
 }
 

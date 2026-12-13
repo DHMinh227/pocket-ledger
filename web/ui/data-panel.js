@@ -1,4 +1,6 @@
 import { money } from '../ledger.js';
+import { isSyncPack, MAX_PACK_BYTES } from '../sync/crypto.js';
+import { createSyncPackDialog } from './sync-pack-dialog.js';
 
 const el = (tag, text, className) => {
   const element = document.createElement(tag); if (text) element.textContent = text;
@@ -27,40 +29,117 @@ export function setupDataPanel({ database: db, account, sync, config, activeId, 
   const otherLedgers = el('div', null, 'data-actions');
   const status = el('section', null, 'data-section');
   status.append(el('h3', 'On this device'), statusText, storageText,
-    button('Protect browser storage', async () => { const granted = await navigator.storage?.persist?.(); storageText.textContent = granted ? 'Persistent storage granted. Keep an exported backup too.' : 'Storage may be cleared by your browser. Keep an exported backup.'; }), otherLedgers);
+    button('Protect browser storage', async () => { const granted = await navigator.storage?.persist?.(); storageText.textContent = granted ? 'Persistent storage granted. Keep an exported backup too.' : 'Storage may be cleared by your browser. Keep an exported backup.'; }),
+    button('Check database integrity', async () => {
+      const check = await db.call('integrityCheck');
+      showNotice(`Database integrity OK (${check.pages} SQLite pages verified).`);
+    }), otherLedgers);
   const accountSection = el('section', null, 'data-section');
   const accountBody = el('div', null, 'data-stack');
   accountSection.append(el('h3', 'Google account'), accountBody);
+  const syncPack = createSyncPackDialog({
+    database: db,
+    activeId,
+    download,
+    showNotice,
+    onMerged: async (result) => {
+      await refreshLedger();
+      sync.schedule();
+      if (dialog.open) await refresh();
+      showNotice(`Merged ${result.applied} new change${result.applied === 1 ? '' : 's'} (${result.newRecords} added, ${result.updatedRecords} updated, ${result.duplicateOps} already on device).`);
+    },
+    onRecovered: async (id) => {
+      await selectPersonal(id);
+      if (dialog.open) await refresh();
+      showNotice('Encrypted sync pack opened as a separate recovered ledger. Your original ledgers are kept.');
+    },
+  });
+  const encryptedSyncSection = el('section', null, 'data-section');
+  const encryptedSyncActions = el('div', null, 'data-actions');
+  encryptedSyncActions.append(
+    button('Export encrypted pack…', () => syncPack.openExport(), 'button primary'),
+    button('Import & merge pack…', () => syncPack.openImport()),
+  );
+  encryptedSyncSection.append(
+    el('h3', 'Encrypted device sync'),
+    el('p', 'Create a compressed, password-protected .pledger file to move or merge changes between devices without a server.'),
+    encryptedSyncActions,
+  );
   const backupSection = el('section', null, 'data-section');
   const backupActions = el('div', null, 'data-actions');
   const exportBackup = async () => {
     const backup = await db.call('exportBackup', activeId());
     download(JSON.stringify(backup, null, 2), `pocket-ledger-${activeId() === 'sample' ? 'sample' : 'personal'}-${new Date().toISOString().slice(0, 10)}.json`);
   };
-  const file = el('input'); file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true;
+  const file = el('input'); file.type = 'file'; file.accept = '.json,application/json,.pledger'; file.hidden = true;
   file.addEventListener('change', async () => {
     const selected = file.files[0]; if (!selected) return;
     try {
-      if (selected.size > 25 * 1024 * 1024) throw new Error('Choose a backup smaller than 25 MB.');
+      if (selected.size > MAX_PACK_BYTES) throw new Error('Choose a backup smaller than 50 MB.');
+      const head = new Uint8Array(await selected.slice(0, 4).arrayBuffer());
+      if (isSyncPack(head)) {
+        file.value = '';
+        syncPack.openImport(selected);
+        return;
+      }
       const id = await db.call('importBackup', JSON.parse(await selected.text()));
       await selectPersonal(id); await refresh();
       showNotice('Backup opened as a separate recovered ledger. Your original ledgers are kept.');
     } catch (exception) { error.textContent = exception.message; }
     file.value = '';
   });
+  const csvFile = el('input'); csvFile.type = 'file'; csvFile.accept = '.csv,text/csv'; csvFile.hidden = true;
+  const csvProgress = el('p', '', 'csv-progress'); csvProgress.setAttribute('role', 'status'); csvProgress.hidden = true;
+  let csvImporting = false;
+  csvFile.addEventListener('change', async () => {
+    const selected = csvFile.files[0]; if (!selected) return;
+    if (csvImporting) { csvFile.value = ''; return; }
+    error.textContent = '';
+    csvImporting = true;
+    const fmt = (n) => n.toLocaleString('en-US');
+    try {
+      if (selected.size > 50 * 1024 * 1024) throw new Error('Choose a CSV smaller than 50 MB.');
+      const targetId = activeId();
+      if (targetId === 'sample') throw new Error('Switch to a personal ledger before importing CSV transactions.');
+      csvProgress.hidden = false; csvProgress.textContent = 'Reading CSV…';
+      const text = await selected.text();
+      const result = await db.callWithProgress('importCsv', [targetId, text], (p) => {
+        csvProgress.textContent = p.phase === 'importing' ? `Importing CSV… ${fmt(p.done)} of ${fmt(p.total)}` : 'Reading CSV…';
+      });
+      const skipNote = result.skipped ? `, ${fmt(result.skipped)} skipped` : '';
+      if (!result.applied) {
+        showNotice(`No new CSV transactions (${fmt(result.alreadyImported)} already on device${skipNote}).`);
+      } else {
+        await refreshLedger();
+        sync.schedule();
+        if (dialog.open) await refresh();
+        showNotice(`Imported ${fmt(result.applied)} CSV transaction${result.applied === 1 ? '' : 's'} (${fmt(result.alreadyImported)} already on device${skipNote}).`);
+      }
+    } catch (exception) {
+      error.textContent = exception.message;
+      if (/were imported/.test(exception.message)) {
+        await refreshLedger().catch(() => {});
+        sync.schedule();
+      }
+    } finally {
+      csvImporting = false;
+      csvProgress.hidden = true;
+      csvFile.value = '';
+    }
+  });
   backupActions.append(button('Export full backup', exportBackup), button('Export CSV', async () => {
     const entries = await db.call('listTransactions', activeId());
     const cell = (value) => `"${String(value).replace(/^[=+@\-\t\r]/, "'$&").replaceAll('"', '""')}"`;
     const rows = [['ID', 'Date', 'Description', 'Type', 'Category', 'Amount USD'], ...entries.map((entry) => [entry.id, entry.date, entry.description, entry.type, entry.category, (entry.amountCents / 100).toFixed(2)])];
     download('\ufeff' + rows.map((row) => row.map(cell).join(',')).join('\r\n'), 'pocket-ledger-transactions.csv', 'text/csv;charset=utf-8');
-  }), button('Open backup…', () => file.click()), file);
+  }), button('Import CSV…', () => csvFile.click()), button('Open backup…', () => file.click()), file, csvFile);
   const checkpoints = el('div', null, 'data-stack');
-  backupSection.append(el('h3', 'Backups & recovery'), el('p', 'A full backup includes entries, deleted records, edit history, and pending changes. Opening one creates a separate recovered ledger. Automatic daily checkpoints stay on this device; export a copy for recovery after storage loss.'), backupActions, checkpoints);
+  backupSection.append(el('h3', 'Backups & recovery'), el('p', 'Full JSON backups are unencrypted and include entries, deleted records, edit history, and pending changes. Opening one creates a separate recovered ledger. Automatic checkpoints stay on this device; export a copy for recovery after storage loss.'), backupActions, csvProgress, checkpoints);
   const deletedSection = el('section', null, 'data-section'); const deletedRows = el('div', null, 'data-stack');
   deletedSection.append(el('h3', 'Deleted transactions'), deletedRows);
   const historySection = el('section', null, 'data-section'); const historyRows = el('div', null, 'data-stack');
   historySection.append(el('h3', 'Recent changes'), el('p', 'Competing edits are retained here. The latest field version wins; amount alternatives can be applied again as a new edit. Income type and category always change together.'), historyRows);
-  content.append(error, status, accountSection, backupSection, deletedSection, historySection);
+  content.append(error, status, accountSection, encryptedSyncSection, backupSection, deletedSection, historySection);
   dialog.append(header, content); document.body.append(dialog);
 
   async function refreshAccount() {
@@ -87,8 +166,12 @@ export function setupDataPanel({ database: db, account, sync, config, activeId, 
       button('Export, remove copy & sign out', async () => {
         const state = await db.call('status', activeId());
         if (!state.owner || state.owner !== account.user.uid) throw new Error('Open this account’s Google ledger first.');
-        await exportBackup(); await db.call('forgetLedger', activeId());
-        await account.signOut(); await selectPersonal('personal'); await refresh();
+        const forgottenId = activeId();
+        await exportBackup();
+        await db.call('forgetLedger', forgottenId);
+        await selectPersonal('personal');
+        await account.signOut();
+        await refresh();
       }, 'button danger'));
     accountBody.append(logout);
   }
@@ -112,16 +195,15 @@ export function setupDataPanel({ database: db, account, sync, config, activeId, 
       deletedRows.append(row);
     }
     historyRows.replaceChildren();
-    const entries = await db.call('listTransactions', id);
     for (const change of history.changes) {
       const row = el('div', null, 'history-row');
       const details = Object.entries(change.fields).map(([key, value]) => key === 'amountCents' ? money(value) : typeof value === 'object' ? `${value.type} · ${value.category}` : value).join(' · ');
       const info = el('div'); const local = change.deviceId === state.deviceId;
       info.append(el('p', `${change.kind === 'put' ? 'Edit' : change.kind === 'delete' ? 'Delete' : 'Restore'} · ${details || change.recordId}`), el('small', `${local ? 'This device' : `Device ${change.deviceId.slice(0, 8)}`} · ${new Date(Number(change.clock.split(':')[0])).toLocaleString()}${change.pending && state.owner ? ' · pending' : ''}`));
       row.append(info);
-      const current = entries.find(({ id: recordId }) => recordId === change.recordId);
-      if (current && change.fields.amountCents && current.amountCents !== change.fields.amountCents) row.append(button('Use amount', async () => {
-        await db.call('reapplyAmount', id, current.id, change.fields.amountCents); await refreshLedger(); sync.schedule(); await refresh();
+      const currentAmount = history.currentAmounts?.[change.recordId];
+      if (currentAmount !== undefined && change.fields.amountCents && currentAmount !== change.fields.amountCents) row.append(button('Use amount', async () => {
+        await db.call('reapplyAmount', id, change.recordId, change.fields.amountCents); await refreshLedger(); sync.schedule(); await refresh();
       }));
       historyRows.append(row);
     }

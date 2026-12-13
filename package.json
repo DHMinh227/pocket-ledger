@@ -9,7 +9,9 @@
     "grammar": "node scripts/generate-parser.js",
     "test": "node --test",
     "test:browser": "playwright test",
-    "test:server": "go test ./..."
+    "test:server": "go test ./...",
+    "sync:simplefin": "node scripts/simplefin-sync.js",
+    "generate:finance": "node scripts/generate-finance-data.js"
   },
   "engines": {
     "node": ">=22.12.0"

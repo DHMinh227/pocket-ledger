@@ -101,10 +101,12 @@ test('legacy personal storage migrates once without losing data', async ({ page 
     }
   });
   await open(page);
+  await page.locator('#period').selectOption('2026-11');
   await expect(page.locator('#spending-total')).toHaveText('$123.45');
   await page.evaluate(() => localStorage.setItem('pocket-ledger:entries:personal', '[]'));
   await page.reload(); await expect(page.locator('#startup-status')).toBeHidden();
   await page.locator('#ledger-mode').selectOption('personal');
+  await page.locator('#period').selectOption('2026-11');
   await expect(page.locator('#spending-total')).toHaveText('$123.45');
 });
 
@@ -125,4 +127,176 @@ test('a complete browser restart retains entries and reopens offline', async ({ 
     await expect(page.locator('#spending-total')).toHaveText('$19.99');
     await expect(page.locator('#transaction-rows')).toContainText('Survives browser restart');
   } finally { await context.close(); }
+});
+
+test('encrypted sync pack exports ciphertext and merges cleanly onto another device', async ({ page, browser }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await open(page);
+  await page.locator('#ledger-mode').selectOption('personal');
+  await add(page, 'Shared entry', '10.00');
+  await add(page, 'Laptop coffee', '5.50');
+
+  await page.getByRole('button', { name: 'Data & sync' }).click();
+  await page.getByRole('button', { name: 'Export encrypted pack…' }).click();
+  const exportDialog = page.locator('#sync-pack-dialog');
+  await exportDialog.getByLabel('Passphrase', { exact: true }).fill('my-secret-passphrase');
+  await exportDialog.getByLabel('Confirm passphrase').fill('my-secret-passphrase');
+
+  const downloadEvent = page.waitForEvent('download');
+  await exportDialog.getByRole('button', { name: 'Encrypt & download' }).click();
+  const download = await downloadEvent;
+  expect(download.suggestedFilename()).toMatch(/\.pledger$/);
+  const packBytes = await readFile(await download.path());
+  expect(packBytes.subarray(0, 4).toString('ascii')).toBe('PLDG');
+  expect(packBytes.includes(Buffer.from('Laptop coffee'))).toBe(false);
+
+  const otherContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  try {
+    const otherPage = await otherContext.newPage();
+    otherPage.on('pageerror', (error) => errors.push(error.message));
+    await open(otherPage);
+    await otherPage.locator('#ledger-mode').selectOption('personal');
+    await add(otherPage, 'Desktop lunch', '14.25');
+
+    await otherPage.getByRole('button', { name: 'Data & sync' }).click();
+    await otherPage.getByRole('button', { name: 'Import & merge pack…' }).click();
+    const importDialog = otherPage.locator('#sync-pack-dialog');
+    await importDialog.locator('input[type=file]').setInputFiles({
+      name: 'laptop.pledger',
+      mimeType: 'application/octet-stream',
+      buffer: packBytes,
+    });
+
+    await importDialog.getByLabel('Passphrase', { exact: true }).fill('wrong-passphrase');
+    await importDialog.getByRole('button', { name: 'Unlock sync pack' }).click();
+    await expect(importDialog.getByRole('alert')).toContainText('Wrong passphrase or damaged sync pack');
+
+    await importDialog.getByLabel('Passphrase', { exact: true }).fill('my-secret-passphrase');
+    await importDialog.getByRole('button', { name: 'Unlock sync pack' }).click();
+    await expect(importDialog).toContainText('No shared edit history');
+    await expect(importDialog).toContainText('2');
+    await importDialog.getByRole('button', { name: 'Merge into My ledger' }).click();
+
+    await expect(otherPage.locator('#spending-total')).toHaveText('$29.75');
+    await otherPage.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+      }
+    });
+    await otherContext.setOffline(true);
+    await otherPage.reload();
+    await expect(otherPage.locator('#startup-status')).toBeHidden();
+    await expect(otherPage.locator('#ledger-mode')).toHaveValue('personal');
+    await expect(otherPage.locator('#spending-total')).toHaveText('$29.75');
+  } finally {
+    await otherContext.close();
+  }
+  expect(errors).toEqual([]);
+});
+
+test('paginates >100 transactions in Transactions and chat matches and runs manual integrity check', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  const deviceId = '00000000-0000-4000-8000-000000000099';
+  const baseMs = Date.UTC(2026, 10, 1, 9, 0, 0);
+  const records = [];
+  const operations = [];
+  for (let i = 0; i < 250; i += 1) {
+    const isNov = i < 120;
+    const day = String((i % 28) + 1).padStart(2, '0');
+    const date = `${isNov ? '2026-11' : '2026-10'}-${day}`;
+    const recordId = `bulk-${i}`;
+    const opId = `op-${i}`;
+    const clock = `${String(baseMs + i).padStart(15, '0')}:000000:${deviceId}`;
+    const fields = {
+      amountCents: 1000 + i,
+      date,
+      description: `Bulk entry ${i}`,
+      classification: { type: 'expense', category: 'Food & drink' },
+    };
+    records.push({
+      id: recordId,
+      values: fields,
+      versions: { amountCents: clock, date: clock, description: clock, classification: clock },
+      deletes: [],
+      restored: [],
+    });
+    operations.push({
+      pending: 0,
+      received_at: new Date(baseMs + i).toISOString(),
+      operation: {
+        protocol: 1,
+        id: opId,
+        ledgerId: 'main',
+        deviceId,
+        recordId,
+        clock,
+        kind: 'put',
+        fields,
+        restores: [],
+      },
+    });
+  }
+  const backup = {
+    format: 'pocket-ledger',
+    version: 1,
+    currency: 'USD',
+    exportedAt: new Date(baseMs + 300).toISOString(),
+    ledger: { id: 'personal', name: 'Bulk ledger', owner: null, cursor: '0', last_sync: null, ready: 1 },
+    records,
+    operations,
+  };
+
+  await open(page);
+  await page.getByRole('button', { name: 'Data & sync' }).click();
+  await page.locator('#data-dialog input[type=file]').setInputFiles({
+    name: 'bulk-250.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(backup)),
+  });
+  await expect(page.locator('#data-dialog')).toContainText('Recovered ledger');
+  await page.getByRole('button', { name: 'Check database integrity', exact: true }).click();
+  await expect(page.locator('#notice')).toContainText('Database integrity OK');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+  // Select All dates on Overview -> still capped at 5 rows and pagination hidden
+  await page.locator('#period').selectOption('');
+  await expect(page.locator('#transaction-rows tr')).toHaveCount(5);
+  await expect(page.locator('#transactions-pagination')).toBeHidden();
+
+  // Navigate to #transactions -> 250 entries paged 100/100/50
+  await page.getByRole('link', { name: 'Transactions' }).click();
+  await expect(page.locator('#transactions-pagination')).toBeVisible();
+  await expect(page.locator('#transactions-page-info')).toHaveText('Showing 1–100 of 250');
+  await expect(page.locator('#transaction-rows tr')).toHaveCount(100);
+  await expect(page.locator('#transactions-prev')).toBeDisabled();
+  await expect(page.locator('#transactions-next')).toBeEnabled();
+
+  await page.locator('#transactions-next').click();
+  await expect(page.locator('#transactions-page-info')).toHaveText('Showing 101–200 of 250');
+  await expect(page.locator('#transaction-rows tr')).toHaveCount(100);
+  await expect(page.locator('#transactions-prev')).toBeEnabled();
+
+  await page.locator('#transactions-next').click();
+  await expect(page.locator('#transactions-page-info')).toHaveText('Showing 201–250 of 250');
+  await expect(page.locator('#transaction-rows tr')).toHaveCount(50);
+  await expect(page.locator('#transactions-next')).toBeDisabled();
+
+  await page.locator('#transactions-prev').click();
+  await expect(page.locator('#transactions-page-info')).toHaveText('Showing 101–200 of 250');
+
+  // Chat question with 120 matching transactions -> Show more (100) loads remaining 20
+  await page.locator('#question').fill('How much did I spend in November 2026?');
+  await page.getByRole('button', { name: 'Send question' }).click();
+  await page.getByRole('button', { name: 'View matching transactions' }).click();
+  const matchesTable = page.locator('#matches-table');
+  await expect(matchesTable.locator('tbody tr:has(.transaction-label)')).toHaveCount(100);
+  await matchesTable.getByRole('button', { name: 'Show more (100)' }).click();
+  await expect(matchesTable.locator('tbody tr:has(.transaction-label)')).toHaveCount(120);
+  await page.getByRole('button', { name: 'Close matching transactions' }).click();
+
+  expect(errors).toEqual([]);
 });

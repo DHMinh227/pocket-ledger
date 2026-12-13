@@ -1,12 +1,16 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,22 +33,73 @@ type Server struct {
 	Origins map[string]bool
 }
 
-func write(w http.ResponseWriter, code int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(body)
+const gzipMinBytes = 1024
+
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		segments := strings.Split(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(segments[0]), "gzip") {
+			continue
+		}
+		q := 1.0
+		for _, param := range segments[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+				parsed, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64)
+				if err != nil {
+					q = 0
+				} else {
+					q = parsed
+				}
+			}
+		}
+		return q > 0
+	}
+	return false
 }
-func failure(w http.ResponseWriter, code int, message string) {
-	write(w, code, map[string]string{"error": message})
+
+func write(w http.ResponseWriter, r *http.Request, code int, body any) {
+	var raw bytes.Buffer
+	if err := json.NewEncoder(&raw).Encode(body); err != nil {
+		slog.Error("encode response failed", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Add("Vary", "Accept-Encoding")
+	payload := raw.Bytes()
+	if len(payload) > gzipMinBytes && r != nil && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		var compressed bytes.Buffer
+		gz := gzip.NewWriter(&compressed)
+		if _, err := gz.Write(payload); err == nil {
+			if err := gz.Close(); err == nil {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(compressed.Len()))
+				w.WriteHeader(code)
+				w.Write(compressed.Bytes())
+				return
+			}
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	w.WriteHeader(code)
+	w.Write(payload)
+}
+func failure(w http.ResponseWriter, r *http.Request, code int, message string) {
+	write(w, r, code, map[string]string{"error": message})
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	origin := r.Header.Get("Origin")
 	if origin != "" {
-		w.Header().Set("Vary", "Origin")
+		w.Header().Add("Vary", "Origin")
 		if !s.Origins[origin] {
-			failure(w, 403, "origin is not allowed")
+			failure(w, r, 403, "origin is not allowed")
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", origin)
@@ -56,32 +111,33 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
-		write(w, 200, map[string]string{"status": "ok"})
+		write(w, r, 200, map[string]string{"status": "ok"})
 		return
 	}
 	if r.URL.Path != "/v1/sync" && r.URL.Path != "/v1/checkpoint" {
-		failure(w, 404, "not found")
+		failure(w, r, 404, "not found")
 		return
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		failure(w, 405, "use POST")
+		failure(w, r, 405, "use POST")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	authorization := r.Header.Get("Authorization")
 	if !strings.HasPrefix(authorization, "Bearer ") {
-		failure(w, 401, "sign in to sync")
+		failure(w, r, 401, "sign in to sync")
 		return
 	}
 	owner, err := s.Auth.Verify(ctx, strings.TrimPrefix(authorization, "Bearer "))
 	if err != nil || owner == "" {
-		failure(w, 401, "sign-in is invalid, expired, or revoked")
+		failure(w, r, 401, "sign-in is invalid, expired, or revoked")
 		return
 	}
-	if strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" {
-		failure(w, 415, "use application/json")
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		failure(w, r, 415, "use application/json")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
@@ -89,44 +145,44 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	decoder.DisallowUnknownFields()
 	var request protocol.Request
 	if err = decoder.Decode(&request); err != nil {
-		failure(w, 400, "invalid sync request")
+		failure(w, r, 400, "invalid sync request")
 		return
 	}
 	if err = decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		failure(w, 400, "request must contain one JSON object")
+		failure(w, r, 400, "request must contain one JSON object")
 		return
 	}
 	if err = request.Validate(time.Now()); err != nil {
-		failure(w, 400, err.Error())
+		failure(w, r, 400, err.Error())
 		return
 	}
 	var result protocol.Response
 	if r.URL.Path == "/v1/checkpoint" {
 		if len(request.Operations) > 0 {
-			failure(w, 400, "checkpoints cannot upload changes")
+			failure(w, r, 400, "checkpoints cannot upload changes")
 			return
 		}
 		checkpoint, ok := s.Store.(CheckpointStore)
 		if !ok {
-			failure(w, 503, "checkpoints unavailable")
+			failure(w, r, 503, "checkpoints unavailable")
 			return
 		}
 		result, err = checkpoint.Checkpoint(ctx, owner, request)
 	} else {
 		if request.Through != "" {
-			failure(w, 400, "through is only valid for checkpoints")
+			failure(w, r, 400, "through is only valid for checkpoints")
 			return
 		}
 		result, err = s.Store.Sync(ctx, owner, request)
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrCursor) || errors.Is(err, store.ErrOperation) || errors.Is(err, store.ErrCapacity) {
-			failure(w, 409, err.Error())
+			failure(w, r, 409, err.Error())
 			return
 		}
 		slog.Error("sync failed", "error", err)
-		failure(w, 503, "sync storage unavailable; your pending changes are safe on this device")
+		failure(w, r, 503, "sync storage unavailable; your pending changes are safe on this device")
 		return
 	}
-	write(w, 200, result)
+	write(w, r, 200, result)
 }

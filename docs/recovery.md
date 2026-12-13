@@ -2,13 +2,26 @@
 
 ## Device backups
 
-Use **Data & sync → Export full backup**. The versioned JSON contains currency, ledger metadata, all record states and field versions, deletion and restore markers, the operation log, and pending flags. CSV is for analysis and does not retain synchronization/recovery metadata.
+Use **Data & sync → Export full backup** for an unencrypted JSON backup. The versioned JSON contains currency, ledger metadata, all record states and field versions, deletion and restore markers, the operation log, and pending flags. CSV is for analysis and does not retain synchronization/recovery metadata.
 
-Up to three daily automatic checkpoints are stored inside SQLite. They capture the first state seen each day and can be downloaded from Data & sync. They do not survive clearing site storage. Keep a full exported copy outside the browser before clearing site data, removing a device, or replacing a damaged database.
+Up to five recent automatic checkpoints are stored inside SQLite (daily snapshots plus automatic pre-merge safety checkpoints) and can be downloaded from Data & sync. They do not survive clearing site storage. Keep a full exported copy outside the browser before clearing site data, removing a device, or replacing a damaged database.
 
 **Open backup…** checks its format and supported version, validates operations, rebuilds state, and checks that history matches the recorded values and tombstones. It opens a separate **Recovered ledger**, retaining the current ledgers. The recovered ledger has no remote account binding. Use **Data & sync** to switch between recovered, device-only, and retained account ledgers. To sync recovered entries, explicitly copy that local ledger into a selected Google account. The original operation history remains locally available; new remote entries receive fresh IDs.
 
-Backups exported by this version use `format: "pocket-ledger"`, `version: 1`, and `currency: "USD"`. The UI accepts JSON files up to 25 MiB. Export periodically; exceptionally large histories require an operator-assisted import or raising the UI's file-size limit after checking browser memory. No import replaces existing data. Opening unrecognized or inconsistent files fails before creating a recovered ledger.
+Backups exported by this version use `format: "pocket-ledger"`, `version: 1`, and `currency: "USD"`. The UI accepts files up to 50 MiB. Export periodically; exceptionally large histories require an operator-assisted import or raising the UI's file-size limit after checking browser memory. Plain JSON imports never replace existing data. Opening unrecognized or inconsistent files fails before creating or modifying a ledger.
+
+## Encrypted sync packs (`.pledger`)
+
+Use **Data & sync → Export encrypted pack…** to create a compressed, password-protected `.pledger` file for transferring or merging edits between devices without a server (for example via USB, cloud drive, Syncthing, NAS, or messaging).
+
+- **Encryption & compression:** The ledger's JSON payload is compressed with `gzip` and encrypted locally in the browser using `AES-256-GCM` with a key derived from your passphrase via `PBKDF2-HMAC-SHA256` (600,000 iterations, random 128-bit salt, random 96-bit nonce). The 40-byte binary header (`PLDG`, version, KDF, compression, cipher, iteration count, salt, nonce) contains no ledger metadata and is authenticated as GCM additional data (`AAD`).
+- **Two-device merge workflow:**
+  1. On Device A, open **Data & sync → Export encrypted pack…** and enter a passphrase of at least 12 characters.
+  2. Transfer the `.pledger` file to Device B. Without the passphrase, the file cannot be read or modified without detection.
+  3. On Device B, open **Data & sync → Import & merge pack…** (or select the `.pledger` file in **Open backup…**), enter the passphrase, and review the read-only summary (`new changes`, `already on device`, added/updated entries).
+  4. Choose **Merge into \<ledger\>** to apply unseen operations atomically using the same field-level HLC and delete-wins rules used by online sync, or choose **Open as separate ledger** to inspect it independently.
+- **Pre-merge safety checkpoint:** Before applying any unseen changes during a merge, Pocket Ledger automatically writes a local pre-merge checkpoint inside the same SQLite transaction so you can recover the prior state from **Data & sync**.
+- **Passphrase loss & browser context:** Passphrases are never stored or transmitted. If you forget the passphrase, the `.pledger` file cannot be decrypted. Browser Web Crypto and Compression Streams require a secure context (`https://` or `http://localhost` / `http://127.0.0.1`).
 
 ## Deleted entries and competing edits
 

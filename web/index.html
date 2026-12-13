@@ -8,7 +8,6 @@
   <title>Pocket Ledger</title>
   <link rel="icon" href="__ASSET_PATH__/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="__ASSET_PATH__/styles.css">
-  <script type="importmap">{"imports":{"antlr4":"__ASSET_PATH__/vendor/antlr4.mjs"}}</script>
   <script type="module" src="__ASSET_PATH__/app.js"></script>
 </head>
 <body>
@@ -121,6 +120,13 @@
               <tbody id="transaction-rows"></tbody>
             </table>
             <p class="empty" id="transactions-empty" hidden>No transactions in this period.</p>
+            <div class="pagination" id="transactions-pagination" hidden>
+              <span class="pagination-info" id="transactions-page-info"></span>
+              <div class="pagination-actions">
+                <button type="button" class="button secondary" id="transactions-prev">Previous</button>
+                <button type="button" class="button secondary" id="transactions-next">Next</button>
+              </div>
+            </div>
           </section>
         </div>
 

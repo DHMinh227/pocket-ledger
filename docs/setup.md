@@ -23,7 +23,7 @@ The web app works locally without this setup. The published static site cannot r
 
 `config.local.json` is ignored by Git. The build includes those public values in the app's hashed `config.json` and offline cache. Rebuild and publish after configuration changes. A Firebase web API key is public configuration; service-account private keys belong only on the backend.
 
-The backend uses the official Firebase Admin Go SDK and verifies token signature, audience, expiry, user-disabled state, and revocation. Use application-default credentials in managed hosting, or set `GOOGLE_APPLICATION_CREDENTIALS` to an external service-account JSON file with permission to verify users. No account IDs supplied in request bodies are trusted. The production entrypoint refuses Firebase emulator mode.
+The backend uses the official Firebase Admin Go SDK and verifies token signature, audience, expiry, user-disabled state, and revocation. By default, revocation checks for a given `(uid, iat)` pair are cached in memory for up to `60s` (`REVOCATION_CACHE_TTL`, set `0` for strict per-request remote checks) so multi-page checkpoint downloads do not repeat outbound Firebase lookups while keeping revocation latency bounded. Use application-default credentials in managed hosting, or set `GOOGLE_APPLICATION_CREDENTIALS` to an external service-account JSON file with permission to verify users. No account IDs supplied in request bodies are trusted. The production entrypoint refuses Firebase emulator mode.
 
 ## Native Go service
 
