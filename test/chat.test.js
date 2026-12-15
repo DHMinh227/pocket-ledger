@@ -4,9 +4,64 @@ import { answerQuestion, parseQuestion } from '../web/chat.js';
 import { amountInCents, summarize } from '../web/ledger.js';
 import { expandSampleLedger } from '../web/sample-ledger.js';
 import sample from '../web/sample-transactions.json' with { type: 'json' };
+import { createTestEngine } from './helpers/sqlite.js';
 
 const today = new Date(2026, 10, 20, 12);
-const ask = (question, month = '2026-11', entries = sample) => answerQuestion(question, entries, month, today);
+const askMemory = (question, month = '2026-11', entries = sample) => answerQuestion(question, entries, month, today);
+
+function askSqlite(question, month = '2026-11', entries = sample) {
+  const { engine, sqlite } = createTestEngine({ withChat: true, initialize: false });
+  try {
+    const normalized = entries.map((entry, index) => ({
+      id: entry.id || `entry-${index + 1}`,
+      description: entry.description || entry.category || 'Entry',
+      ...entry,
+    }));
+    engine.initialize({ sample: [], personal: normalized, mode: 'personal' });
+    const res = engine.answer('personal', question, month, today);
+    const groups = (res.groups || []).map((group, groupIndex) => {
+      const collected = [];
+      let cursor = null;
+      while (true) {
+        const page = engine.listAnswerMatches('personal', res.query, { groupIndex, limit: 500, cursor });
+        collected.push(...page.rows);
+        if (!page.hasMore || !page.nextCursor) break;
+        cursor = page.nextCursor;
+      }
+      return { label: group.label, count: group.count, entries: collected };
+    });
+    return { ...res, groups };
+  } finally {
+    sqlite.close();
+  }
+}
+
+const ask = (question, month = '2026-11', entries = sample) => {
+  const mem = askMemory(question, month, entries);
+  const sql = askSqlite(question, month, entries);
+  assert.equal(sql.text, mem.text, `SQL text mismatch for "${question}"`);
+  assert.equal(sql.detail, mem.detail, `SQL detail mismatch for "${question}"`);
+  assert.equal(sql.matchCount, mem.matchCount, `SQL matchCount mismatch for "${question}"`);
+  assert.equal(sql.emptyLabel, mem.emptyLabel, `SQL emptyLabel mismatch for "${question}"`);
+  if (mem.groups) {
+    assert.equal(sql.groups.length, mem.groups.length, `SQL group count mismatch for "${question}"`);
+    for (let i = 0; i < mem.groups.length; i += 1) {
+      assert.equal(sql.groups[i].label, mem.groups[i].label);
+      assert.equal(sql.groups[i].count, mem.groups[i].count);
+      const memSum = mem.groups[i].entries.reduce((s, e) => s + e.amountCents, 0);
+      const sqlSum = sql.groups[i].entries.reduce((s, e) => s + e.amountCents, 0);
+      assert.equal(sqlSum, memSum, `SQL match cents mismatch for "${question}" group ${i}`);
+      assert.equal(sql.groups[i].entries.length, mem.groups[i].entries.length, `SQL match length mismatch for "${question}" group ${i}`);
+      if (mem.groups[i].entries.every((e) => e.id)) {
+        assert.deepEqual(
+          sql.groups[i].entries.map((e) => e.id).sort(),
+          mem.groups[i].entries.map((e) => e.id).sort(),
+        );
+      }
+    }
+  }
+  return mem;
+};
 
 test('ANTLR grammar accepts the user’s three question patterns', () => {
   const time = [
@@ -51,30 +106,35 @@ test('numeric dates and months accept single-digit components', () => {
 
 test('matching transactions are exactly the entries used for each answer', () => {
   const date = '2026-11-13';
-  const day = ask(`How much did I spend on ${date}?`).matches[0].entries;
+  const dayAnswer = ask(`How much did I spend on ${date}?`);
+  const day = dayAnswer.groups[0].entries;
   assert.deepEqual(day, sample.filter((entry) => entry.date === date && entry.type === 'expense'));
   assert.equal(day.reduce((sum, entry) => sum + entry.amountCents, 0), 18085);
+  assert.equal(dayAnswer.emptyLabel, 'No expenses recorded.');
 
   const november = sample.filter((entry) => entry.date.startsWith('2026-11'));
   const expenses = november.filter((entry) => entry.type === 'expense');
-  assert.deepEqual(ask('How much did I spend on food?').matches[0].entries,
+  assert.deepEqual(ask('How much did I spend on food?').groups[0].entries,
     expenses.filter((entry) => entry.category === 'Food & drink'));
-  assert.deepEqual(ask('How much did I save?').matches[0].entries, sample);
-  assert.deepEqual(ask('What did I spend the most on?').matches[0].entries,
+  const savingsAll = ask('How much did I save?');
+  assert.deepEqual(savingsAll.groups[0].entries, sample);
+  assert.equal(savingsAll.emptyLabel, 'No transactions recorded.');
+  assert.deepEqual(ask('What did I spend the most on?').groups[0].entries,
     sample.filter((entry) => entry.type === 'expense'));
-  assert.deepEqual(ask('How much did I save in November 2026?').matches[0].entries, november);
-  assert.deepEqual(ask('What did I spend the most on in November 2026?').matches[0].entries, expenses);
-  assert.deepEqual(ask('How much did I spend on 2026-11-22?').matches[0].entries, []);
+  assert.deepEqual(ask('How much did I save in November 2026?').groups[0].entries, november);
+  assert.deepEqual(ask('What did I spend the most on in November 2026?').groups[0].entries, expenses);
+  assert.deepEqual(ask('How much did I spend on 2026-11-22?').groups[0].entries, []);
 });
 
 test('monthly comparisons include both expense totals and their matching entries', () => {
   const relative = ask('Did I spend more this month than last month?');
   assert.equal(relative.text, 'You spent $246.20 more in November 2026 than in October 2026.');
   assert.equal(relative.detail, 'November 2026: $1,661.95 · October 2026: $1,415.75');
+  assert.equal(relative.emptyLabel, 'No expenses recorded.');
   assert.deepEqual(relative, ask('Compare 2026-11 and 2026-10'));
   assert.deepEqual(relative, ask('Compare spending in November 2026 to October 2026'));
   for (const [index, month] of ['2026-11', '2026-10'].entries()) {
-    assert.deepEqual(relative.matches[index].entries,
+    assert.deepEqual(relative.groups[index].entries,
       sample.filter((entry) => entry.type === 'expense' && entry.date.startsWith(month)));
   }
   assert.equal(ask('Spending in October vs. November').text,
@@ -91,8 +151,11 @@ test('monthly comparisons handle ties, empty activity, and invalid periods', () 
   assert.match(ask('Compare November vs October', '2026-11', tied).text, /spent the same amount/);
   const empty = ask('Compare October 2026 to January 2024');
   assert.match(empty.detail, /January 2024: \$0\.00 \(no expenses recorded\)/);
-  assert.deepEqual(empty.matches[1].entries, []);
-  assert.match(ask('Compare January 2024 to February 2024').text, /No expenses were recorded/);
+  assert.deepEqual(empty.groups[1].entries, []);
+  const bothEmpty = ask('Compare January 2024 to February 2024');
+  assert.match(bothEmpty.text, /No expenses were recorded/);
+  assert.deepEqual(bothEmpty.groups, []);
+  assert.equal(bothEmpty.matchCount, 0);
   assert.match(ask('Compare yesterday to October').text, /Choose two calendar months/);
   assert.match(ask('Compare 2026-13 to October').text, /Choose two calendar months/);
   assert.match(ask('Compare November to November 2026').text, /Choose two different months/);

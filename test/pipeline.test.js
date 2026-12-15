@@ -5,7 +5,7 @@ import MoneyChatLexer from '../web/generated/MoneyChatLexer.js';
 import { parseSyntax } from '../web/parser.js';
 import { buildAst } from '../web/ast.js';
 import { analyzeQuery } from '../web/semantic.js';
-import { evaluateQuery } from '../web/evaluator.js';
+import { evaluateQuery } from '../web/query.js';
 
 const today = new Date(2026, 10, 20, 12);
 const astFor = (question) => {

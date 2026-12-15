@@ -7,19 +7,16 @@
     "dev": "node scripts/serve.js",
     "build": "node scripts/build.js",
     "grammar": "node scripts/generate-parser.js",
-    "test": "node --test",
+    "test": "node --test test/*.test.js",
     "test:browser": "playwright test",
-    "test:server": "go test ./...",
-    "sync:simplefin": "node scripts/simplefin-sync.js",
     "generate:finance": "node scripts/generate-finance-data.js"
   },
   "engines": {
     "node": ">=22.12.0"
   },
   "dependencies": {
-    "@firebase/app": "^0.16.7",
-    "@firebase/auth": "^1.13.11",
     "@sqlite.org/sqlite-wasm": "^3.54.1-build1",
+    "@zip.js/zip.js": "^2.25.1",
     "antlr4": "4.13.2",
     "lucide-static": "0.468.0"
   },

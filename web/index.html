@@ -23,7 +23,7 @@
         <a class="nav-link" href="#transactions" data-view="transactions"><span data-icon="list"></span><span>Transactions</span></a>
         <a class="nav-link mobile-chat-link" href="#ledger-chat"><span data-icon="message-circle"></span><span>Chat</span></a>
       </nav>
-      <button type="button" id="data-sync" class="nav-link data-nav" disabled><span data-icon="database"></span><span>Data &amp; sync</span></button>
+      <button type="button" id="data-backups" class="nav-link data-nav" disabled><span data-icon="database"></span><span>Data &amp; backups</span></button>
       <div class="ledger-picker">
         <label for="ledger-mode">Active ledger</label>
         <div class="select-wrap ledger-select">
@@ -55,8 +55,8 @@
 
       <div id="notice" class="notice" role="status" hidden></div>
       <div id="startup-status" class="startup-status" role="status">Opening your local ledger…</div>
-      <div class="sync-strip" aria-live="polite">
-        <span><i class="status-dot"></i><strong id="sync-status">Opening database…</strong><small id="pending-status"></small></span>
+      <div class="status-strip" aria-live="polite">
+        <span><i class="status-dot"></i><strong id="ledger-status">Opening database…</strong><small id="ledger-count"></small></span>
         <span id="offline-status">Preparing offline access</span>
       </div>
       <div class="workspace-grid">

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fixtures from '../protocol/fixtures.json' with { type: 'json' };
-import { nextClock, validateOperation } from '../web/sync/protocol.js';
+import { nextClock, validateOperation } from '../web/data/protocol.js';
 
-test('JavaScript accepts and rejects the shared Go protocol fixtures', () => {
+test('JavaScript accepts and rejects the protocol v1 fixtures', () => {
   for (const fixture of fixtures.cases) {
     const operation = { ...fixtures.base, ...fixture.patch };
     if (fixture.valid) assert.doesNotThrow(() => validateOperation(operation, fixtures.now), fixture.name);

@@ -2,7 +2,7 @@
 
 Pocket Ledger is a desktop web money tracker with a local SQLite database and a rule-based ANTLR chat. It starts with 149 fictional transactions. Switch the **Active ledger** to **My ledger** to start recording your own. Entries, calculations, and chat work offline after the first successful load. No mobile app is included.
 
-**Data & sync** contains JSON backups, CSV exports, automatic local checkpoints, deleted-entry recovery, retained edit history, and optional Google account connection. Google-connected synchronization requires a Firebase project and a separately hosted Go/PostgreSQL service; the checked-in configuration deliberately starts in local-only mode. [Set up sync](docs/setup.md) · [Architecture](docs/architecture.md) · [Protocol](protocol/README.md) · [Recovery](docs/recovery.md).
+**Data & backups** provides unified **Export data… / Import data…** across standard `.zip` (`backup.json` + `transactions.csv`), 7-Zip/WinRAR AES-256 password `.zip`, high-security `.pledger`, and CSV spreadsheets (`.csv`, `.zip`, password `.zip`, `.csv.pledger`, `.csv.gz`), plus automatic local checkpoints, deleted-entry recovery, and retained edit history.
 
 ## Run locally
 
@@ -13,9 +13,20 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-Open [the local app](http://127.0.0.1:5173). Run `npm.cmd test` for grammar, calculation, SQLite, migration, merge, and sync-transport tests, or `npm.cmd run build` to prepare the static app in `dist/`. On macOS or Linux, use `npm` in place of `npm.cmd`. The development server serves a built snapshot: rerun `npm.cmd run build` after changing source and reload the page to pick up its new service worker.
+Open [the local app](http://127.0.0.1:5173). Run `npm.cmd test` for grammar, calculation, SQLite, migration, merge, CSV, session, and crypto pack tests, or `npm.cmd run build` to prepare the static app in `dist/`. On macOS or Linux, use `npm` in place of `npm.cmd`. The development server serves a built snapshot: rerun `npm.cmd run build` after changing source and reload the page to pick up its new service worker.
 
 The generated lexer and parser are checked in under `web/generated/`. Java is needed only when you change the grammar and want to regenerate them. Install Java 11 or later, place [the ANTLR 4.13.2 JAR](https://www.antlr.org/download.html) at `.tools/antlr-4.13.2-complete.jar` (or set `MONEY_CHAT_ANTLR_JAR` to its path), and run `npm.cmd run grammar`. The script generates the lexer first, then the parser using the lexer's token vocabulary. Edit the `.g4` sources rather than the generated JavaScript.
+
+## Docker
+
+Build and run the static app in an unprivileged container on port `8080`:
+
+```powershell
+docker build -t pocket-ledger .
+docker run --rm -p 8080:8080 pocket-ledger
+```
+
+Then open `http://127.0.0.1:8080`.
 
 ## Verification
 
@@ -23,19 +34,11 @@ The generated lexer and parser are checked in under `web/generated/`. Java is ne
 npm.cmd test
 npx.cmd playwright install chromium firefox webkit
 npm.cmd run test:browser
-go test ./...
 ```
 
 The Windows browser suite covers Chromium, installed Microsoft Edge, and Firefox. On macOS/Linux it also includes WebKit with persistent profiles (ephemeral WebKit contexts do not support OPFS). Windows WebKit exposes OPFS but its SyncAccessHandle backend fails, so it is excluded there. Use `npm.cmd run test:browser -- --project=chromium` to run just Chromium. Real Safari on macOS still needs verification before claiming Safari support.
 
-For the PostgreSQL concurrency, cursor, checkpoint, retry, and ownership tests, point `TEST_DATABASE_URL` at a **disposable** database. These tests create their own randomly named owners and remove those owners after each run:
-
-```powershell
-$env:TEST_DATABASE_URL = 'postgres://user:password@127.0.0.1:5432/pocket_ledger_test?sslmode=disable'
-go test ./... -count=1
-```
-
-Go 1.26 or newer is required for the sync server. Java is only needed to regenerate the ANTLR parser. The web app needs no Go process, Firebase credentials, or database server for local use.
+Java is only needed to regenerate the ANTLR parser. The web app needs no backend process or external credentials.
 
 ## Functional requirements
 
@@ -51,7 +54,7 @@ Go 1.26 or newer is required for the sync server. Java is only needed to regener
 | Compare monthly spending | Show the recorded expense totals for two calendar months and how much higher or lower the first total was. |
 | Inspect matching transactions | Open the entries used for a chat answer. A comparison lists the expense entries separately for each month. |
 | Handle unsupported questions | Show an example when the grammar cannot read a question. Explain when a date is invalid or the period has no matching entries. |
-| Start with sample data | Load 149 fictional entries in a separate sample ledger. Sample data never uploads. Personal data stays local until explicitly copied into a Google ledger. |
+| Start with sample data | Load 149 fictional entries in a separate sample ledger. All personal and sample data stays local on this device. |
 
 ## Technical requirements
 
@@ -60,7 +63,7 @@ Go 1.26 or newer is required for the sync server. Java is only needed to regener
 - Transactions are stored in SQLite WASM in a dedicated worker, persisted to the browser's origin-private file system using the OPFS SAH pool VFS. One tab owns the database at a time. Other tabs show a retry message. No in-memory fallback pretends to save records.
 - Existing `localStorage` ledgers migrate atomically once. Original values stay untouched as a recovery source. Malformed records stop migration with a visible error.
 - Dashboard totals and ANTLR chat query the same local engine. The service worker caches every app module, including the parser, runtime, and SQLite WASM, for offline restart.
-- Clearing browser site data removes the local database, checkpoints, and cached app. Export backups. Device-only data is not uploaded automatically, and Google login does not encrypt local or remote ledger data.
+- Clearing browser site data removes the local database, checkpoints, and cached app. Export backups regularly. All financial data stays strictly on this device.
 - Personal ledgers support up to 200,000 records (including deletion markers); each amount is at most 999,999,999 cents. Totals remain within JavaScript's safe integer range. USD is the only supported currency.
 
 ## Chat language pipeline
@@ -77,7 +80,7 @@ Question -> Lexer -> Tokens -> Parser -> Parse tree -> AST
 | [parser.js](web/parser.js) | Normalize input, run the generated lexer and parser, and report lexical or syntax errors. |
 | [ast.js](web/ast.js) | Turn a successful parse tree into plain AST nodes, retaining omitted years, relative periods, and category aliases. No calendar resolution or ledger access occurs here. |
 | [semantic.js](web/semantic.js) | Resolve periods against the selected month and local calendar, normalize categories, reject impossible dates, and enforce comparison constraints. Return a validated query or an error. |
-| [evaluator.js](web/evaluator.js) | Execute a validated query against transactions, calculate totals in cents, identify tied top categories, and return the entries used. It produces data without response text. |
+| [query.js](web/query.js) | Execute a validated query against either the SQLite worker or in-memory arrays, calculate totals in cents, and identify tied top categories without response text. |
 | [chat.js](web/chat.js) | Connect the stages and format the result for the chat UI. The existing `parseQuestion()` and `answerQuestion()` APIs remain available. |
 
 For example, `Spending on groceries in November` becomes this unresolved AST:

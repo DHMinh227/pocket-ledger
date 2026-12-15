@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "en-US"
+inheritance: true
+tone_instructions: "Be concise and technical. Prioritize correctness, security, data integrity, and regressions over style."
+
+reviews:
+  profile: "chill"
+  auto_review:
+    enabled: true
+  path_filters:
+    - "!node_modules/**"
+    - "!dist/**"
+    - "!test-results/**"
+    - "!playwright-report/**"
+    - "!.tools/**"
+    - "!backups/**"
+    - "!secrets/**"
+  path_instructions:
+    - path: "web/**"
+      instructions: |
+        Follow the README technical requirements and existing tests. Keep amounts in integer cents (1..999999999), dates in YYYY-MM-DD with explicit local-calendar behavior, and currency in USD. Personal ledger data stays on-device and the app must work offline after load. Keep web/app.js free of @zip.js/zip.js, web/data/crypto.js, web/data/transfer.js, web/sample-ledger.js, antlr4, and @sqlite.org/sqlite-wasm. Avoid style-only findings and do not assume new dependencies or network services are acceptable.
+    - path: "web/db/**"
+      instructions: |
+        Preserve dedicated SQLite worker ownership, synchronous LedgerEngine writes wrapped in BEGIN IMMEDIATE, Web Lock lifecycle with non-destructive pauseVfs() teardown (never removeVfs() on error recovery), OPFS persistence, and visible storage errors. Never suggest a silent in-memory fallback or bypassing the worker for database access.
+    - path: "web/data/**"
+      instructions: |
+        Export and import formats are compatibility and security boundaries. Preserve format semantics, canonical CSV import operation determinism, input and resource limits, crypto and compression bounds, and protocol fixture compatibility. Flag changes that weaken validation or could corrupt existing user data.
+    - path: "protocol/**"
+      instructions: |
+        Treat the backup protocol as a compatibility and security boundary. Preserve exact format semantics, validation limits, and shared fixture vectors in protocol/fixtures.json; flag changes that weaken validation or could make existing backups unreadable.
+    - path: "grammar/**"
+      instructions: |
+        Treat grammar/*.g4 as the source of truth. Keep parsing, AST construction, semantic date validation, database evaluation, and response formatting as separate stages. When grammar changes, check that generated lexer and parser assets stay synchronized and that supported question behavior remains documented and tested.
+    - path: "web/generated/**"
+      instructions: |
+        These are checked-in generated parser assets. Do not suggest hand-editing them; make parser changes in grammar/*.g4 and regenerate with npm run grammar. Check generated changes against the grammar sources.
+    - path: "scripts/build.js"
+      instructions: |
+        Preserve hashed offline release precaching in dist/service-worker.js, esbuild metafile bundle-seam assertions, and icon-sprite completeness checks.

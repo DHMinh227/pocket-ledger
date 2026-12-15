@@ -1,3 +1,5 @@
+import { createArrayQuerySource } from './query.js';
+
 export const expenseCategories = [
   { name: 'Housing', color: '#6459e8', icon: 'house' },
   { name: 'Food & drink', color: '#f39a78', icon: 'coffee' },
@@ -23,6 +25,13 @@ const shortDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numer
 const monthYear = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 export const money = (cents) => currency.format(cents / 100);
+/** Formats integer cents as a fixed 2-decimal string without floating-point arithmetic. */
+export function formatCentsDecimal(amountCents) {
+  const cents = Math.trunc(Number(amountCents));
+  const abs = Math.abs(cents);
+  return `${cents < 0 ? '-' : ''}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+}
+export const countLabel = (count, singular, plural) => `${count} ${count === 1 ? singular : plural}`;
 const utcDate = (iso) => new Date(`${iso}T00:00:00Z`);
 export const displayDate = (iso, short = false) => (short ? shortDate : fullDate).format(utcDate(iso));
 export const displayMonth = (isoMonth) => monthYear.format(utcDate(`${isoMonth}-01`));
@@ -51,28 +60,5 @@ export function amountInCents(amount) {
 }
 
 export function summarize(transactions, prefix = '') {
-  let income = 0;
-  let spending = 0;
-  let expenseCount = 0;
-  let incomeCount = 0;
-  const byCategory = new Map();
-  for (const entry of transactions) {
-    if (!entry.date.startsWith(prefix)) continue;
-    if (entry.type === 'income') {
-      income += entry.amountCents;
-      incomeCount += 1;
-    } else {
-      spending += entry.amountCents;
-      expenseCount += 1;
-      const category = byCategory.get(entry.category) ?? { amount: 0, count: 0 };
-      category.amount += entry.amountCents;
-      category.count += 1;
-      byCategory.set(entry.category, category);
-    }
-  }
-  const ranked = [...byCategory.entries()].sort(
-    ([firstName, first], [secondName, second]) =>
-      second.amount - first.amount || firstName.localeCompare(secondName),
-  );
-  return { income, spending, savings: income - spending, incomeCount, expenseCount, byCategory, ranked };
+  return createArrayQuerySource(transactions).summarize({ prefix }).summary;
 }

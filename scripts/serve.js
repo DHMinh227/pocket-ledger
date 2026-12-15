@@ -30,6 +30,8 @@ createServer(async (request, response) => {
     response.writeHead(200, {
       'Content-Type': types[extname(file)] || 'application/octet-stream',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
     });
     if (request.method === 'HEAD') {
       response.end();

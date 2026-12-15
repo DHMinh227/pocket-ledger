@@ -11,4 +11,3 @@ playwright-report/
 .env
 backups/
 secrets/
-/graphify-out/

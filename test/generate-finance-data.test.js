@@ -1,33 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
-import { LedgerEngine } from '../web/db/engine.js';
 import { expenseCategories, incomeCategories } from '../web/ledger.js';
-import sample from '../web/sample-transactions.json' with { type: 'json' };
-import { decryptPack } from '../web/sync/crypto.js';
-import { MAX_AMOUNT, MAX_RECORDS } from '../web/sync/protocol.js';
-import { transformSimplefinPayload } from '../scripts/simplefin-sync.js';
+import { decryptPack } from '../web/data/crypto.js';
+import { MAX_AMOUNT, MAX_RECORDS } from '../web/data/protocol.js';
+import { formatTransactionsCsv as formatCsv } from '../web/data/transfer.js';
 import {
   DEFAULT_PASSPHRASE,
   createFinanceDataset,
-  formatCsv,
   generateSyntheticTransactions,
   parseExternalTransactions,
   summarizeTransactions,
   verifyDatasetPack,
 } from '../scripts/generate-finance-data.js';
+import { createTestEngine } from './helpers/sqlite.js';
 
-function makeEngine() {
-  const sqlite = new DatabaseSync(':memory:');
-  const db = {
-    exec: (sql) => sqlite.exec(sql),
-    run: (sql, params = []) => sqlite.prepare(sql).run(...params),
-    all: (sql, params = []) => sqlite.prepare(sql).all(...params),
-  };
-  const engine = new LedgerEngine(db);
-  engine.initialize({ sample, personal: [], mode: 'personal' });
-  return { engine, sqlite };
-}
+const makeEngine = () => createTestEngine();
 
 test('generateSyntheticTransactions is deterministic, integer-cent strict, covers all categories, and enforces bounds', () => {
   assert.throws(() => generateSyntheticTransactions({ count: -1 }), /between 0 and 200000/);
@@ -94,31 +81,12 @@ test('parseExternalTransactions handles CSV and JSON inputs and skips invalid ro
   assert.equal(fromJson[1].amountCents, 99000);
 });
 
-test('createFinanceDataset combines real SimpleFIN ops, external rows, and synthetic fill, and verifies .pledger import and merge', async () => {
+test('createFinanceDataset combines external CSV rows and synthetic fill, and verifies .pledger import and merge', async () => {
   await assert.rejects(() => createFinanceDataset({ count: 0 }), /between 1 and 200000/);
   await assert.rejects(() => createFinanceDataset({ count: MAX_RECORDS + 1 }), /between 1 and 200000/);
+  await assert.rejects(() => createFinanceDataset({ count: 10, passphrase: '            ' }), /not blank spaces/);
 
   const now = Date.now() - 10_000;
-  const simplefinPayload = {
-    errors: [],
-    accounts: [
-      {
-        id: 'acct-1',
-        name: 'Checking',
-        currency: 'USD',
-        transactions: [
-          { id: 'real-1', posted: 1794528000, amount: '-25.50', description: 'Starbucks Coffee', pending: false },
-          { id: 'real-2', posted: 1794528000, amount: '2100.00', description: 'ACME Payroll', pending: false },
-        ],
-      },
-    ],
-  };
-  const { operations: realOperations } = transformSimplefinPayload(
-    simplefinPayload,
-    { deviceId: '00000000-0000-4000-8000-000000000001' },
-    { now },
-  );
-
   const externalTransactions = parseExternalTransactions(
     'date,description,amount\n2026-11-10,Target,-64.99\n2026-11-11,CVS Pharmacy,-19.25',
   );
@@ -126,7 +94,6 @@ test('createFinanceDataset combines real SimpleFIN ops, external rows, and synth
   const dataset = await createFinanceDataset({
     count: 250,
     seed: 98765,
-    realOperations,
     externalTransactions,
     passphrase: DEFAULT_PASSPHRASE,
     now,
@@ -134,9 +101,9 @@ test('createFinanceDataset combines real SimpleFIN ops, external rows, and synth
 
   assert.deepEqual(dataset.counts, {
     total: 250,
-    realBank: 2,
+    seeded: 0,
     pulled: 2,
-    generated: 246,
+    generated: 248,
   });
   assert.equal(dataset.entries.length, 250);
   assert.equal(dataset.backup.records.length, 250);
