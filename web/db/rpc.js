@@ -43,6 +43,10 @@ const WORKER_COMMANDS = {
   setMode: ({ engine }) => (...args) => engine.setMode(...args),
   selectPersonal: ({ engine }) => (...args) => engine.selectPersonal(...args),
   deleteLedger: ({ engine }) => (...args) => engine.deleteLedger(...args),
+  createGoal: ({ engine }) => (...args) => engine.createGoal(...args),
+  contributeGoal: ({ engine }) => (...args) => engine.contributeGoal(...args),
+  deleteGoal: ({ engine }) => (...args) => engine.deleteGoal(...args),
+  setAlertThreshold: ({ engine }) => (...args) => engine.setAlertThreshold(...args),
 };
 
 export const ALLOWED_METHODS = new Set(Object.keys(WORKER_COMMANDS));
@@ -57,6 +61,10 @@ const MUTATING_COMMANDS = new Set([
   'setMode',
   'selectPersonal',
   'deleteLedger',
+  'createGoal',
+  'contributeGoal',
+  'deleteGoal',
+  'setAlertThreshold',
 ]);
 
 function isPlainObject(value) {
@@ -99,10 +107,12 @@ export function createWorkerHandlers(
   const deps = { engine, transfer, loadSampleLedger, ensureChat };
   return Object.fromEntries(Object.entries(WORKER_COMMANDS).map(([name, make]) => {
     const handler = make(deps);
-    if (typeof onMutate === 'function' && MUTATING_COMMANDS.has(name)) {
+    if (typeof onMutate === 'function' && (MUTATING_COMMANDS.has(name) || name === 'answer')) {
       return [name, async (...args) => {
         const result = await handler(...args);
-        await onMutate(name, result);
+        if (MUTATING_COMMANDS.has(name) || result?.dataChanged) {
+          await onMutate(name, result);
+        }
         return result;
       }];
     }

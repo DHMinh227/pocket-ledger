@@ -54,6 +54,10 @@ export class WorkspaceSession extends EventTarget {
     this.switching = false;
     this.status = null;
     this.summary = null;
+    this.goals = [];
+    this.alertThresholdPct = 80;
+    this.overviewAlert = null;
+    this.lastSaveAlert = null;
     this.visibleEntries = new Map();
     this.transactionsPage = { rows: [], total: 0, pageIndex: 0, hasMore: false, pageSize: this.pageSize };
     this.chatContext = { prompts: [], note: 'Questions without a date use all dates.' };
@@ -77,16 +81,18 @@ export class WorkspaceSession extends EventTarget {
     return {
       prompts: [
         {
-          label: expenseDate ? `Spending on ${displayDate(expenseDate)}` : `Spending in ${primaryLabel}`,
-          question: expenseDate ? `How much did I spend on ${expenseDate}?` : `How much did I spend in ${primaryLabel}?`,
+          label: expenseDate ? `Spending on ${displayDate(expenseDate)}` : `Cashflow ${primaryLabel}`,
+          question: expenseDate ? `How much did I spend on ${expenseDate}?` : `total cashflow ${primaryMonth}`,
         },
-        { label: 'Net savings', question: 'How much did I save?' },
-        { label: 'Top category', question: 'What did I spend the most on?' },
-        { label: `${primaryLabel} vs ${secondaryLabel}`, question: `Compare ${primaryLabel} to ${secondaryLabel}` },
+        { label: `${primaryLabel} vs ${secondaryLabel}`, question: `compare cashflow ${primaryMonth} vs ${secondaryMonth}` },
+        { label: 'Highest expense', question: 'max expense' },
+        { label: 'Can I afford $500?', question: 'feasible $500' },
+        { label: 'Check alert', question: 'alert' },
+        { label: 'Commands', question: 'help' },
       ],
       note: selectedPeriod
-        ? `Undated spending uses ${displayMonth(selectedPeriod)}. Undated savings and top categories use all dates.`
-        : 'Questions without a date use all dates.',
+        ? `Type "help" for all commands · Undated spending uses ${displayMonth(selectedPeriod)}.`
+        : 'Type "help" for all commands (record entries, totals, comparisons, goals, feasibility, alerts).',
     };
   }
 
@@ -107,9 +113,11 @@ export class WorkspaceSession extends EventTarget {
   async #loadWorkspace({ reselect = false, selectRecordedIfEmpty = false, emit = true, seq = ++this.#viewSeq } = {}) {
     const id = this.activeId;
     const view = this.view;
-    const currentMonth = localDateKey(this.now()).slice(0, 7);
+    const todayIso = localDateKey(this.now());
+    const currentMonth = todayIso.slice(0, 7);
     const snapshot = await this.#db('workspaceSnapshot', id, {
       currentMonth,
+      todayIso,
       period: this.period,
       reselect,
       selectRecordedIfEmpty,
@@ -124,6 +132,9 @@ export class WorkspaceSession extends EventTarget {
     if (id === this.personalId) this.personalLedgerName = snapshot.status.name;
     this.months = snapshot.months;
     this.period = snapshot.period;
+    this.goals = snapshot.goals ?? [];
+    this.alertThresholdPct = snapshot.alertThresholdPct ?? 80;
+    this.overviewAlert = snapshot.overviewAlert ?? null;
     this.#pageCursors = [null];
     this.#applyPage(snapshot.transactionsPage, 0, view === 'overview' ? 5 : this.pageSize);
     this.chatContext = this.#buildChatContext(snapshot.latestExpenseDate);
@@ -306,10 +317,59 @@ export class WorkspaceSession extends EventTarget {
   }
 
   async saveTransaction(entry, { isEdit = false, baseline = null } = {}) {
-    await this.#db('save', this.activeId, entry, isEdit, baseline);
+    const saved = await this.#db('save', this.activeId, entry, isEdit, baseline);
     if (entry.date && this.period) this.period = entry.date.slice(0, 7);
     if (entry.date && this.typeFilter !== 'all') this.typeFilter = 'all';
     await this.#afterMutation({ checkpoint: true, notice: isEdit ? 'Transaction updated.' : 'Transaction added.' });
+    this.lastSaveAlert = entry.type === 'expense' ? this.overviewAlert : null;
+    if (entry.type === 'expense' && this.overviewAlert && (this.overviewAlert.severity === 'critical' || this.overviewAlert.severity === 'warning')) {
+      this.#emit('overspending-alert', { alert: this.overviewAlert });
+    }
+    return saved;
+  }
+
+  async createGoal({ name, targetAmount, savedAmount = '', deadline }) {
+    const cleanName = String(name ?? '').trim();
+    const targetCents = amountInCents(String(targetAmount ?? ''));
+    const savedCents = String(savedAmount ?? '').trim() ? amountInCents(String(savedAmount)) : 0;
+    const cleanDeadline = String(deadline ?? '').trim();
+    const todayIso = localDateKey(this.now());
+    if (!cleanName || !targetCents || !validDate(cleanDeadline)) {
+      throw new Error('Enter a goal name, a positive target amount, and a valid deadline date.');
+    }
+    if (cleanDeadline <= todayIso) {
+      throw new Error(`Choose a deadline after today (${todayIso}).`);
+    }
+    const goal = await this.#db('createGoal', this.activeId, {
+      name: cleanName,
+      targetCents,
+      savedCents,
+      deadline: cleanDeadline,
+    });
+    await this.#afterMutation({ notice: `Savings goal "${cleanName}" added.` });
+    return goal;
+  }
+
+  async contributeGoal(idOrName, amount) {
+    const cents = typeof amount === 'number' ? amount : amountInCents(String(amount ?? ''));
+    if (!cents) throw new Error('Enter a positive contribution amount.');
+    const updated = await this.#db('contributeGoal', this.activeId, idOrName, cents);
+    if (!updated) throw new Error('Savings goal not found.');
+    await this.#afterMutation({ notice: `Added ${money(cents)} toward "${updated.name}".` });
+    return updated;
+  }
+
+  async deleteGoal(idOrName) {
+    const removed = await this.#db('deleteGoal', this.activeId, idOrName);
+    if (!removed) throw new Error('Savings goal not found.');
+    await this.#afterMutation({ notice: `Deleted goal "${removed.name}".` });
+    return removed;
+  }
+
+  async setAlertThreshold(thresholdPct) {
+    const pct = await this.#db('setAlertThreshold', this.activeId, thresholdPct);
+    await this.#afterMutation({ notice: `Overspending warning threshold set to ${pct}%.` });
+    return pct;
   }
 
   async removeTransaction(recordId) {
@@ -330,8 +390,15 @@ export class WorkspaceSession extends EventTarget {
     if (!this.ready) return null;
     const input = String(rawInput ?? '').trim();
     if (!input) return null;
-    try { return await this.#db('answer', this.activeId, input, this.period, askedAt.toISOString()); }
-    catch { return { text: 'I couldn’t answer that question. Refresh the page and try again.' }; }
+    try {
+      const answer = await this.#db('answer', this.activeId, input, this.period, askedAt.toISOString());
+      if (answer?.dataChanged) {
+        await this.#afterMutation({ checkpoint: true });
+      }
+      return answer;
+    } catch (error) {
+      return { text: error?.message || 'I couldn’t answer that question. Refresh the page and try again.' };
+    }
   }
 
   async openAnswerMatches(answerData) {

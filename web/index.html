@@ -73,6 +73,24 @@
       </div>
       <div class="workspace-grid">
         <div class="ledger-content">
+          <section id="overspending-banner" class="alert-banner" role="status" hidden>
+            <span class="alert-icon" data-icon="triangle-alert"></span>
+            <div class="alert-copy">
+              <strong id="alert-headline"></strong>
+              <p id="alert-detail"></p>
+            </div>
+            <label class="alert-threshold-control">
+              <span>Warn at</span>
+              <select id="alert-threshold" aria-label="Overspending warning threshold">
+                <option value="60">60%</option>
+                <option value="70">70%</option>
+                <option value="80">80%</option>
+                <option value="90">90%</option>
+                <option value="100">100%</option>
+              </select>
+            </label>
+          </section>
+
           <section class="metrics" id="metrics" aria-label="Period totals">
             <article class="panel metric metric-income">
               <span class="metric-icon" data-icon="arrow-down-left"></span>
@@ -109,6 +127,18 @@
               <ul id="legend" aria-label="Spending by category"></ul>
             </div>
             <p id="breakdown-empty" class="empty" hidden>No expenses in this period.</p>
+          </section>
+
+          <section id="goals-panel" class="panel goals-panel" aria-labelledby="goals-heading">
+            <div class="panel-heading goals-heading">
+              <div>
+                <h2 id="goals-heading">Savings goals</h2>
+                <p id="goals-summary">Track targets and calculate your required daily savings.</p>
+              </div>
+              <button type="button" id="add-goal" class="button secondary" disabled><span data-icon="target"></span> Add goal</button>
+            </div>
+            <ul id="goals-list" class="goals-list" aria-label="Active savings goals"></ul>
+            <p id="goals-empty" class="empty">No savings goals yet. Set a target here or type <code>goal "Emergency Fund" $3000 in 6 months</code> in chat.</p>
           </section>
 
           <section class="panel transactions" aria-labelledby="transactions-heading">
@@ -152,14 +182,14 @@
           </header>
           <div id="chat-log" class="chat-log" role="log" aria-label="Ledger chat messages" aria-live="polite">
             <div class="chat-message assistant-message">
-              <p>Hi! Ask about spending, savings, or how two months compare.</p>
+              <p>Hi! Ask about cashflow, compare periods, check highest entries, manage savings goals, test spending feasibility, or log transactions. Type “help” for all commands.</p>
             </div>
           </div>
           <div class="chat-compose">
             <p class="prompt-label">Try asking</p>
             <div class="prompts" id="chat-examples"></div>
             <form id="chat-form" class="chat-form">
-              <input aria-label="Ask a money question" name="question" id="question" placeholder="Ask a money question…" maxlength="180" autocomplete="off" required>
+              <input aria-label="Ask a money question or run a command" name="question" id="question" placeholder="Ask a question or type a command…" maxlength="200" autocomplete="off" required>
               <button type="submit" class="send button primary" aria-label="Send question"><span data-icon="send"></span></button>
             </form>
             <p class="chat-note" id="chat-note"></p>
@@ -237,6 +267,45 @@
         <button type="button" class="button danger" id="delete-transaction" hidden>Delete</button>
         <button type="button" class="button secondary" id="cancel-dialog">Cancel</button>
         <button type="submit" class="button primary">Save transaction</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="goal-dialog" aria-labelledby="goal-dialog-title">
+    <form id="goal-form">
+      <div class="dialog-header">
+        <div><h2 id="goal-dialog-title">New savings goal</h2><p>Calculate how much to save each day to hit your target on time.</p></div>
+        <button type="button" class="icon-button" id="close-goal-dialog" aria-label="Close savings goal form"><span data-icon="x"></span></button>
+      </div>
+      <div class="dialog-fields">
+        <label>Goal name<input name="name" maxlength="80" placeholder="e.g. Emergency Fund" required autofocus></label>
+        <div class="form-row">
+          <label>Target amount (USD)<input type="text" name="target" inputmode="decimal" placeholder="1500.00" maxlength="10" required></label>
+          <label>Already saved (USD)<input type="text" name="saved" inputmode="decimal" placeholder="0.00" maxlength="10"></label>
+        </div>
+        <label>Target deadline<input type="date" name="deadline" min="0001-01-01" max="9999-12-31" required></label>
+        <p class="form-error" id="goal-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-goal-dialog">Cancel</button>
+        <button type="submit" class="button primary">Save goal</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="contribute-dialog" aria-labelledby="contribute-dialog-title">
+    <form id="contribute-form">
+      <div class="dialog-header">
+        <div><h2 id="contribute-dialog-title">Add to savings goal</h2><p id="contribute-goal-label"></p></div>
+        <button type="button" class="icon-button" id="close-contribute-dialog" aria-label="Close contribution form"><span data-icon="x"></span></button>
+      </div>
+      <div class="dialog-fields">
+        <label>Contribution amount (USD)<input type="text" name="amount" inputmode="decimal" placeholder="100.00" maxlength="10" required autofocus></label>
+        <p class="form-error" id="contribute-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-contribute-dialog">Cancel</button>
+        <button type="submit" class="button primary">Add savings</button>
       </div>
     </form>
   </dialog>

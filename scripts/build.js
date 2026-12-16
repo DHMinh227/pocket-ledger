@@ -13,7 +13,7 @@ const icons = [
   'arrow-down-left', 'arrow-up-right', 'calendar-days', 'car-front', 'chevron-down',
   'coffee', 'database', 'download', 'house', 'layout-grid', 'list', 'message-circle',
   'piggy-bank', 'plus', 'receipt-text', 'send', 'share', 'shield-check', 'shopping-bag',
-  'sparkles', 'wallet', 'wifi-off', 'x', 'zap',
+  'sparkles', 'target', 'trash-2', 'triangle-alert', 'wallet', 'wifi-off', 'x', 'zap',
 ];
 
 function assertBundleExcludes(bundleLabel, metafile, forbidden) {

@@ -1,4 +1,6 @@
 import { getAnswerMatchFilters, summarizeBuckets } from '../query.js';
+import { displayMonth, localDateKey, validDate } from '../ledger.js';
+import { computeGoalProgress, evaluateOverspendingAlert } from '../dsl/rules.js';
 import {
   assert, buildBackupEnvelope, canonicalOperation, entryFields, groups, isDeleted,
   materialize, MAX_RECORDS, mergeOperation, nextClock, PROTOCOL, validateBackupPayload,
@@ -8,19 +10,27 @@ import {
 const INTEGRITY_INTERVAL_MS = 7 * 86400 * 1000;
 const SMALL_DB_PAGE_LIMIT = 2048;
 
-function dateFilter(prefix = '') {
+function dateFilter(prefix = '', startDate = '', endDate = '') {
+  if (startDate || endDate) {
+    let sql = '';
+    const params = [];
+    if (startDate) { sql += ' AND date >= ?'; params.push(startDate); }
+    if (endDate) { sql += ' AND date <= ?'; params.push(endDate); }
+    return { sql, params };
+  }
   if (!prefix) return { sql: '', params: [] };
   if (prefix.length === 4) return { sql: ' AND date >= ? AND date <= ?', params: [`${prefix}-01-01`, `${prefix}-12-31`] };
   if (prefix.length === 7) return { sql: ' AND date >= ? AND date <= ?', params: [`${prefix}-01`, `${prefix}-31`] };
   return { sql: ' AND date = ?', params: [prefix] };
 }
 
-function buildWhere(id, { prefix = '', type = 'all', category = '' } = {}) {
-  const range = dateFilter(prefix);
+function buildWhere(id, { prefix = '', startDate = '', endDate = '', type = 'all', category = '', amountCents = null } = {}) {
+  const range = dateFilter(prefix, startDate, endDate);
   const params = [id, ...range.params];
   let where = `ledger_id=? AND deleted=0 AND complete=1${range.sql}`;
   if (type && type !== 'all') { where += ' AND type=?'; params.push(type); }
   if (category) { where += ' AND category=?'; params.push(category); }
+  if (amountCents !== null && amountCents !== undefined) { where += ' AND amount_cents=?'; params.push(amountCents); }
   return { where, params };
 }
 
@@ -177,6 +187,12 @@ export class LedgerEngine {
         DROP INDEX IF EXISTS pending_operations;
         CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY, ledger_id TEXT NOT NULL,
           created_at TEXT NOT NULL, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS goals(ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+          id TEXT NOT NULL, name TEXT NOT NULL, target_cents INTEGER NOT NULL,
+          saved_cents INTEGER NOT NULL DEFAULT 0, deadline TEXT NOT NULL,
+          created_at TEXT NOT NULL, PRIMARY KEY(ledger_id, id));
+        CREATE TABLE IF NOT EXISTS ledger_settings(ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+          key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(ledger_id, key));
         INSERT OR IGNORE INTO migrations VALUES(1),(2);`);
       ensureColumns(db, 'ledgers', [
         ['record_count', 'INTEGER NOT NULL DEFAULT 0'],
@@ -427,6 +443,28 @@ export class LedgerEngine {
         )[0];
         return { month, total: Number(row.total), count: Number(row.count), entries: [] };
       },
+      maxEntries: (filters = {}) => {
+        const { where, params } = buildWhere(id, { ...filters, amountCents: null });
+        const stats = this.db.all(
+          `SELECT COUNT(*) AS count, COALESCE(MAX(amount_cents), 0) AS maxCents FROM records WHERE ${where}`,
+          params,
+        )[0];
+        const totalScanned = Number(stats?.count ?? 0);
+        const maxCents = Number(stats?.maxCents ?? 0);
+        if (!totalScanned || !maxCents) return { maxCents: 0, entries: [], totalScanned };
+        const rows = this.db.all(
+          `SELECT id, date, description, type, category, amount_cents AS amountCents FROM records WHERE ${where} AND amount_cents=? ORDER BY date DESC, description ASC`,
+          [...params, maxCents],
+        );
+        return { maxCents, entries: rows.map(rowToEntry), totalScanned };
+      },
+      listGoals: () => this.listGoals(id),
+      getAlertThreshold: () => this.getAlertThreshold(id),
+      addTransaction: (entry) => this.save(id, { id: this.uuid(), ...entry }, false, null),
+      createGoal: (spec) => this.createGoal(id, spec),
+      contributeGoal: (name, amountCents) => this.contributeGoal(id, name, amountCents),
+      deleteGoal: (name) => this.deleteGoal(id, name),
+      setAlertThreshold: (pct) => this.setAlertThreshold(id, pct),
     };
   }
 
@@ -533,10 +571,10 @@ export class LedgerEngine {
     return this.#createQuerySource(id).summarize({ prefix: period }).summary;
   }
 
-  /** Returns a consistent single-read snapshot of status, resolved period, page, latest expense date, and summary. */
+  /** Returns a consistent single-read snapshot of status, resolved period, page, latest expense date, summary, goals, and alert state. */
   workspaceSnapshot(
     id,
-    { currentMonth = '', period = '', reselect = false, selectRecordedIfEmpty = false, view = 'overview', typeFilter = 'all', pageSize = 100 } = {},
+    { currentMonth = '', period = '', reselect = false, selectRecordedIfEmpty = false, view = 'overview', typeFilter = 'all', pageSize = 100, todayIso = '' } = {},
   ) {
     const ledgerRow = this.#ledger(id);
     const status = this.#statusFromRow(ledgerRow);
@@ -554,6 +592,17 @@ export class LedgerEngine {
     });
     const latestExpenseDate = this.#latestExpenseDate(id, resolvedPeriod);
     const summary = overview ? this.#createQuerySource(id).summarize({ prefix: resolvedPeriod }).summary : null;
+    const alertThresholdPct = this.getAlertThreshold(id);
+    const resolvedToday = validDate(todayIso) ? todayIso : localDateKey(new Date(this.now()));
+    const goals = this.listGoals(id).map((g) => computeGoalProgress(g, resolvedToday));
+    const overviewAlert = summary
+      ? evaluateOverspendingAlert({
+        income: summary.income,
+        spending: summary.spending,
+        thresholdPct: alertThresholdPct,
+        periodLabel: resolvedPeriod ? `in ${displayMonth(resolvedPeriod)}` : 'across all dates',
+      })
+      : null;
     return {
       status,
       months,
@@ -562,6 +611,9 @@ export class LedgerEngine {
       transactionsPage,
       latestExpenseDate,
       summary,
+      goals,
+      alertThresholdPct,
+      overviewAlert,
     };
   }
 
@@ -585,12 +637,12 @@ export class LedgerEngine {
     ).map(rowToEntry);
   }
 
-  listTransactionsPage(id, { prefix = '', type = 'all', category = '', limit = 100, cursor = null, includeTotal = false } = {}) {
+  listTransactionsPage(id, { prefix = '', startDate = '', endDate = '', type = 'all', category = '', amountCents = null, limit = 100, cursor = null, includeTotal = false } = {}) {
     const ledger = this.#ledger(id);
     const pageSize = Math.max(1, Math.min(500, Number(limit) || 100));
-    const { where, params } = buildWhere(id, { prefix, type, category });
+    const { where, params } = buildWhere(id, { prefix, startDate, endDate, type, category, amountCents });
     const total = (!cursor || includeTotal)
-      ? (!prefix && (!type || type === 'all') && !category ? ledger.visible_count : this.db.all(`SELECT COUNT(*) AS n FROM records WHERE ${where}`, params)[0].n)
+      ? (!prefix && !startDate && !endDate && (!type || type === 'all') && !category && amountCents === null ? ledger.visible_count : this.db.all(`SELECT COUNT(*) AS n FROM records WHERE ${where}`, params)[0].n)
       : undefined;
     const seekParams = [...params];
     let seekSql = where;
@@ -631,7 +683,100 @@ export class LedgerEngine {
     return { ...this.listTransactionsPage(id, { ...getAnswerMatchFilters(query, groupIndex), limit, cursor, includeTotal }), opSeq };
   }
 
-  save(id, entry, editing, baseline) { return this.#atomic(() => { this.#writeEntry(id, entry, editing, baseline); return { id: entry.id }; }); }
+  listGoals(id) {
+    this.#ledger(id);
+    return this.db.all(
+      'SELECT id, name, target_cents AS targetCents, saved_cents AS savedCents, deadline, created_at AS createdAt FROM goals WHERE ledger_id=? ORDER BY deadline ASC, name ASC',
+      [id],
+    );
+  }
+
+  createGoal(id, { name, targetCents, savedCents = 0, deadline }) {
+    this.#ledger(id);
+    const cleanName = String(name ?? '').trim();
+    assert(cleanName.length >= 1 && cleanName.length <= 80, 'Enter a goal name between 1 and 80 characters.');
+    const target = Math.trunc(Number(targetCents));
+    const saved = Math.trunc(Number(savedCents) || 0);
+    assert(Number.isSafeInteger(target) && target > 0 && target <= 999_999_999, 'Enter a positive target amount.');
+    assert(Number.isSafeInteger(saved) && saved >= 0 && saved <= 999_999_999, 'Saved amount must be zero or positive.');
+    assert(validDate(String(deadline ?? '')), 'Enter a valid calendar deadline date.');
+
+    return this.#atomic(() => {
+      const existing = this.db.all(
+        'SELECT id FROM goals WHERE ledger_id=? AND lower(name)=lower(?)',
+        [id, cleanName],
+      )[0];
+      assert(!existing, `A savings goal named "${cleanName}" already exists. Contribute to it or delete it first.`);
+      const goalId = this.uuid();
+      const createdAt = new Date(this.now()).toISOString();
+      this.db.run(
+        'INSERT INTO goals(ledger_id, id, name, target_cents, saved_cents, deadline, created_at) VALUES(?,?,?,?,?,?,?)',
+        [id, goalId, cleanName, target, saved, deadline, createdAt],
+      );
+      return { id: goalId, name: cleanName, targetCents: target, savedCents: saved, deadline, createdAt };
+    });
+  }
+
+  contributeGoal(id, idOrName, amountCents) {
+    this.#ledger(id);
+    const delta = Math.trunc(Number(amountCents));
+    assert(Number.isSafeInteger(delta) && delta > 0 && delta <= 999_999_999, 'Contribution must be greater than $0.00.');
+    const key = String(idOrName ?? '').trim();
+    return this.#atomic(() => {
+      const row = this.db.all(
+        'SELECT id, name, target_cents AS targetCents, saved_cents AS savedCents, deadline, created_at AS createdAt FROM goals WHERE ledger_id=? AND (id=? OR lower(name)=lower(?)) LIMIT 1',
+        [id, key, key],
+      )[0];
+      if (!row) return null;
+      const nextSaved = Math.min(999_999_999, Number(row.savedCents) + delta);
+      this.db.run('UPDATE goals SET saved_cents=? WHERE ledger_id=? AND id=?', [nextSaved, id, row.id]);
+      return { ...row, savedCents: nextSaved };
+    });
+  }
+
+  deleteGoal(id, idOrName) {
+    this.#ledger(id);
+    const key = String(idOrName ?? '').trim();
+    return this.#atomic(() => {
+      const row = this.db.all(
+        'SELECT id, name, target_cents AS targetCents, saved_cents AS savedCents, deadline, created_at AS createdAt FROM goals WHERE ledger_id=? AND (id=? OR lower(name)=lower(?)) LIMIT 1',
+        [id, key, key],
+      )[0];
+      if (!row) return null;
+      this.db.run('DELETE FROM goals WHERE ledger_id=? AND id=?', [id, row.id]);
+      return row;
+    });
+  }
+
+  getAlertThreshold(id) {
+    this.#ledger(id);
+    const row = this.db.all(
+      "SELECT value FROM ledger_settings WHERE ledger_id=? AND key='alert_threshold_pct'",
+      [id],
+    )[0];
+    const parsed = Number(row?.value);
+    return Number.isFinite(parsed) && parsed >= 1 && parsed <= 100 ? Math.round(parsed) : 80;
+  }
+
+  setAlertThreshold(id, thresholdPct) {
+    this.#ledger(id);
+    const pct = Math.round(Number(thresholdPct));
+    assert(Number.isFinite(pct) && pct >= 1 && pct <= 100, 'Alert threshold must be between 1% and 100%.');
+    this.#atomic(() => {
+      this.db.run(
+        "INSERT INTO ledger_settings(ledger_id, key, value) VALUES(?, 'alert_threshold_pct', ?) ON CONFLICT(ledger_id, key) DO UPDATE SET value=excluded.value",
+        [id, String(pct)],
+      );
+    });
+    return pct;
+  }
+
+  save(id, entry, editing, baseline) {
+    return this.#atomic(() => {
+      this.#writeEntry(id, entry, editing, baseline);
+      return { id: entry.id };
+    });
+  }
 
   remove(id, recordId) {
     return this.#atomic(() => {
@@ -661,7 +806,9 @@ export class LedgerEngine {
     assert(this.#isRecoveredId(id), 'Only recovered ledgers can be deleted.');
     this.#ledger(id);
     this.#atomic(() => {
-      for (const table of ['checkpoints', 'operations', 'records']) this.db.run(`DELETE FROM ${table} WHERE ledger_id=?`, [id]);
+      for (const table of ['goals', 'ledger_settings', 'checkpoints', 'operations', 'records']) {
+        this.db.run(`DELETE FROM ${table} WHERE ledger_id=?`, [id]);
+      }
       this.db.run('DELETE FROM ledgers WHERE id=?', [id]);
       if (this.#meta('active-personal') === id) this.#setMeta('active-personal', 'personal');
     });

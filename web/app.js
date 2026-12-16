@@ -54,6 +54,14 @@ export function mountApp({
   const appShell = $('app-shell');
   const mobileAddButton = $('mobile-add-transaction');
   const mobileBackupsButton = $('mobile-data-backups');
+  const overspendingBanner = $('overspending-banner');
+  const alertThresholdSelect = $('alert-threshold');
+  const goalsPanel = $('goals-panel');
+  const addGoalButton = $('add-goal');
+  const goalDialog = $('goal-dialog');
+  const goalForm = $('goal-form');
+  const contributeDialog = $('contribute-dialog');
+  const contributeForm = $('contribute-form');
   const fields = transactionForm.elements;
   const iconSprite = new URL('./icons.svg', import.meta.url);
   const node = (tag, className = '', text = null) => el(tag, className, text, doc);
@@ -65,6 +73,7 @@ export function mountApp({
   });
 
   let editingDraft = null;
+  let contributingGoal = null;
   let noticeTimer;
   let activeMobileTab = parseRouteTab(win.location?.hash || '');
 
@@ -119,6 +128,8 @@ export function mountApp({
     const interactive = activeSession.interactive;
     $('add-transaction').disabled = !interactive;
     if (mobileAddButton) mobileAddButton.disabled = !interactive;
+    if (addGoalButton) addGoalButton.disabled = !interactive;
+    if (alertThresholdSelect) alertThresholdSelect.disabled = !interactive;
     modeSelect.disabled = !interactive;
     periodSelect.disabled = !interactive;
     typeSelect.disabled = !interactive;
@@ -138,6 +149,7 @@ export function mountApp({
     $('page-description').textContent = overview ? 'See what came in, what went out, and what you kept.' : 'Review or edit the entries in your ledger.';
     $('metrics').hidden = !overview;
     $('breakdown').hidden = !overview;
+    if (goalsPanel) goalsPanel.hidden = !overview;
     $('view-all').hidden = !overview;
     $('filter-wrap').hidden = overview;
     $('transactions-heading').textContent = overview ? 'Recent transactions' : 'All transactions';
@@ -155,6 +167,24 @@ export function mountApp({
     syncInteractiveControls();
     $('ledger-status').textContent = activeSession.statusLabel();
     $('ledger-count').textContent = activeSession.statusDetailText();
+
+    if (overspendingBanner) {
+      const alert = overview ? activeSession.overviewAlert : null;
+      const showAlert = Boolean(alert && (alert.severity === 'warning' || alert.severity === 'critical'));
+      overspendingBanner.hidden = !showAlert;
+      overspendingBanner.classList.toggle('is-critical', alert?.severity === 'critical');
+      if (showAlert) {
+        $('alert-headline').textContent = alert.headline;
+        $('alert-detail').textContent = alert.detail;
+        if (alertThresholdSelect) {
+          const currentPct = String(activeSession.alertThresholdPct ?? 80);
+          if (![...alertThresholdSelect.options].some((opt) => opt.value === currentPct)) {
+            alertThresholdSelect.append(new win.Option(`${currentPct}%`, currentPct));
+          }
+          alertThresholdSelect.value = currentPct;
+        }
+      }
+    }
 
     if (overview && activeSession.summary) {
       const s = activeSession.summary;
@@ -186,6 +216,65 @@ export function mountApp({
         }
         $('donut').style.background = `conic-gradient(${stops.join(', ')})`;
       }
+    }
+
+    if (overview && goalsPanel) {
+      const goals = activeSession.goals ?? [];
+      const goalsList = $('goals-list');
+      const goalsEmpty = $('goals-empty');
+      const goalsSummary = $('goals-summary');
+      const totalDaily = goals
+        .filter((g) => g.status === 'active')
+        .reduce((sum, g) => sum + g.requiredDailyCents, 0);
+      goalsSummary.textContent = goals.length
+        ? `${countLabel(goals.length, 'goal', 'goals')} · ${money(totalDaily)}/day combined daily savings target`
+        : 'Track targets and calculate your required daily savings.';
+      goalsEmpty.hidden = goals.length > 0;
+      goalsList.hidden = goals.length === 0;
+      const frag = doc.createDocumentFragment();
+      for (const g of goals) {
+        const card = node('li', 'goal-card');
+        const top = node('div', 'goal-top');
+        const info = node('div');
+        info.append(
+          node('div', 'goal-title', g.name),
+          node('div', 'goal-meta', `Due ${displayDate(g.deadline)} · ${g.status === 'completed' ? 'Completed' : g.status === 'overdue' ? 'Deadline passed' : `${g.daysLeft} ${g.daysLeft === 1 ? 'day' : 'days'} left`}`),
+        );
+        const dailyText = g.status === 'completed'
+          ? 'Goal met'
+          : g.status === 'overdue'
+            ? `${money(g.remainingCents)} short`
+            : `${money(g.requiredDailyCents)}/day`;
+        const dailyBadge = node('span', `goal-daily${g.status === 'completed' ? ' is-completed' : g.status === 'overdue' ? ' is-overdue' : ''}`, dailyText);
+        top.append(info, dailyBadge);
+
+        const track = node('div', 'goal-track');
+        const fill = node('div', `goal-fill${g.status === 'completed' ? ' is-completed' : ''}`);
+        fill.style.width = `${g.progressPct}%`;
+        track.append(fill);
+
+        const bottom = node('div', 'goal-bottom');
+        const amounts = node('span', 'goal-amounts');
+        amounts.append(node('strong', '', money(g.savedCents)), ` of ${money(g.targetCents)} (${g.progressPct}%)`);
+        const actions = node('div', 'goal-actions');
+        if (g.status !== 'completed') {
+          const contributeBtn = node('button', 'button secondary', '+ Save');
+          contributeBtn.type = 'button';
+          contributeBtn.dataset.contributeGoal = g.id;
+          actions.append(contributeBtn);
+        }
+        const delBtn = node('button', 'icon-button');
+        delBtn.type = 'button';
+        delBtn.setAttribute('aria-label', `Delete goal ${g.name}`);
+        delBtn.dataset.deleteGoal = g.id;
+        delBtn.append(icon('trash-2'));
+        actions.append(delBtn);
+        bottom.append(amounts, actions);
+
+        card.append(top, track, bottom);
+        frag.append(card);
+      }
+      goalsList.replaceChildren(frag);
     }
 
     typeSelect.value = activeSession.typeFilter;
@@ -275,6 +364,9 @@ export function mountApp({
   }
 
   function renderChatMessage(message, answer) {
+    message.classList.toggle('is-warning', answer.severity === 'warning');
+    message.classList.toggle('is-critical', answer.severity === 'critical');
+    message.classList.toggle('is-success', answer.severity === 'success');
     message.replaceChildren(node('p', '', answer.text));
     if (answer.detail) message.append(node('p', 'message-detail', answer.detail));
     if (answer.matchCount > 0) {
@@ -399,14 +491,95 @@ export function mountApp({
   $('chat-form').addEventListener('submit', (e) => { e.preventDefault(); handleAskQuestion(questionInput.value); questionInput.focus(); });
   $('chat-examples').addEventListener('click', (e) => { const b = e.target.closest('[data-question]'); if (b) handleAskQuestion(b.dataset.question); });
 
+  if (goalDialog && goalForm) {
+    const goalDialogCtrl = createDialogController(goalDialog, {
+      alertEl: $('goal-error'),
+      closeButton: $('close-goal-dialog'),
+    });
+    const goalFields = goalForm.elements;
+    const goalSubmit = goalForm.querySelector('[type="submit"]');
+    const goalCancel = $('cancel-goal-dialog');
+    addGoalButton?.addEventListener('click', () => {
+      if (!activeSession.ready) return;
+      goalForm.reset();
+      goalDialogCtrl.setError('');
+      goalDialog.showModal();
+    });
+    goalCancel?.addEventListener('click', () => { if (!goalDialogCtrl.isBusy()) goalDialog.close(); });
+    goalForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      goalDialogCtrl.runBusy(
+        [goalSubmit, goalCancel, goalFields.name, goalFields.target, goalFields.saved, goalFields.deadline].filter(Boolean),
+        async () => {
+          await activeSession.createGoal({
+            name: goalFields.name.value,
+            targetAmount: goalFields.target.value,
+            savedAmount: goalFields.saved.value,
+            deadline: goalFields.deadline.value,
+          });
+          goalDialog.close();
+        },
+      );
+    });
+  }
+
+  if (contributeDialog && contributeForm) {
+    const contributeDialogCtrl = createDialogController(contributeDialog, {
+      alertEl: $('contribute-error'),
+      closeButton: $('close-contribute-dialog'),
+      onClose: () => { contributingGoal = null; },
+    });
+    const contribFields = contributeForm.elements;
+    const contribSubmit = contributeForm.querySelector('[type="submit"]');
+    const contribCancel = $('cancel-contribute-dialog');
+    contribCancel?.addEventListener('click', () => { if (!contributeDialogCtrl.isBusy()) contributeDialog.close(); });
+    contributeForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!contributingGoal) return;
+      contributeDialogCtrl.runBusy(
+        [contribSubmit, contribCancel, contribFields.amount].filter(Boolean),
+        async () => {
+          await activeSession.contributeGoal(contributingGoal.id, contribFields.amount.value);
+          contributeDialog.close();
+        },
+      );
+    });
+    $('goals-list')?.addEventListener('click', (e) => {
+      const saveBtn = e.target.closest('[data-contribute-goal]');
+      if (saveBtn) {
+        const goal = (activeSession.goals ?? []).find((g) => g.id === saveBtn.dataset.contributeGoal);
+        if (!goal) return;
+        contributingGoal = goal;
+        contributeForm.reset();
+        contributeDialogCtrl.setError('');
+        $('contribute-goal-label').textContent = `${goal.name} · ${money(goal.savedCents)} of ${money(goal.targetCents)} saved`;
+        contributeDialog.showModal();
+        return;
+      }
+      const delBtn = e.target.closest('[data-delete-goal]');
+      if (delBtn) {
+        activeSession.deleteGoal(delBtn.dataset.deleteGoal).catch((err) => showNotice(err.message));
+      }
+    });
+  }
+
+  if (alertThresholdSelect) {
+    on(alertThresholdSelect, 'change', () => activeSession.setAlertThreshold(Number(alertThresholdSelect.value)));
+  }
+
   activeSession.addEventListener('change', renderAll);
   activeSession.addEventListener('matches-change', renderMatches);
   activeSession.addEventListener('chat-reset', () => {
     chatLog.replaceChildren();
-    appendChatMessage('assistant', { text: `You’re using ${activeSession.mode === 'personal' ? 'your personal ledger' : 'the sample ledger'}. Ask about spending, savings, or how two months compare.` });
+    appendChatMessage('assistant', { text: `You’re using ${activeSession.mode === 'personal' ? 'your personal ledger' : 'the sample ledger'}. Ask about cashflow, compare periods, check goals, feasibility, or alerts — type “help” for all commands.` });
     questionInput.value = '';
   });
   activeSession.addEventListener('notice', (e) => showNotice(e.detail.message));
+  activeSession.addEventListener('overspending-alert', (e) => {
+    if (activeSession.view !== 'overview') {
+      showNotice(e.detail.alert.headline);
+    }
+  });
 
   const dataPanel = setupDataPanel({
     session: activeSession,
