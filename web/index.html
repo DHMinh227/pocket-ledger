@@ -180,10 +180,15 @@
               <p>Answers from your transactions</p>
             </div>
           </header>
-          <div id="chat-log" class="chat-log" role="log" aria-label="Ledger chat messages" aria-live="polite">
-            <div class="chat-message assistant-message">
-              <p>Hi! Ask about cashflow, compare periods, check highest entries, manage savings goals, test spending feasibility, or log transactions. Type “help” for all commands.</p>
+          <div class="chat-body">
+            <div id="chat-log" class="chat-log" role="log" aria-label="Ledger chat messages" aria-live="polite">
+              <div class="chat-message assistant-message">
+                <p>Hi! Ask about cashflow, compare periods, check highest entries, manage savings goals, test spending feasibility, or log transactions. Type “help” for all commands.</p>
+              </div>
             </div>
+            <button type="button" id="chat-scroll-bottom" class="chat-scroll-btn" aria-label="Scroll to latest messages" hidden>
+              <span data-icon="arrow-down"></span>
+            </button>
           </div>
           <div class="chat-compose">
             <p class="prompt-label">Try asking</p>

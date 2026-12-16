@@ -62,6 +62,7 @@ export function mountApp({
   const goalForm = $('goal-form');
   const contributeDialog = $('contribute-dialog');
   const contributeForm = $('contribute-form');
+  const chatScrollBtn = $('chat-scroll-bottom');
   const fields = transactionForm.elements;
   const iconSprite = new URL('./icons.svg', import.meta.url);
   const node = (tag, className = '', text = null) => el(tag, className, text, doc);
@@ -378,6 +379,30 @@ export function mountApp({
     }
   }
 
+  function syncChatScrollButton() {
+    if (!chatScrollBtn) return;
+    const clientHeight = Number(chatLog.clientHeight) || 0;
+    const scrollHeight = Number(chatLog.scrollHeight) || 0;
+    const scrollTop = Number(chatLog.scrollTop) || 0;
+    const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+    chatScrollBtn.hidden = !(clientHeight > 0 && distanceFromBottom > 48);
+  }
+
+  function scrollChatToBottom({ smooth = false } = {}) {
+    const apply = () => {
+      if (smooth && typeof chatLog.scrollTo === 'function') {
+        chatLog.scrollTo({ top: chatLog.scrollHeight, behavior: 'smooth' });
+      } else {
+        chatLog.scrollTop = chatLog.scrollHeight;
+      }
+      syncChatScrollButton();
+    };
+    apply();
+    if (typeof win.requestAnimationFrame === 'function') {
+      win.requestAnimationFrame(apply);
+    }
+  }
+
   function appendChatMessage(kind, answer) {
     const message = node('div', `chat-message ${kind}-message`);
     renderChatMessage(message, answer);
@@ -391,10 +416,16 @@ export function mountApp({
     appendChatMessage('user', { text: input });
     const reply = appendChatMessage('assistant', { text: 'Checking your transactions…' });
     questionInput.value = '';
-    chatLog.scrollTop = chatLog.scrollHeight;
+    scrollChatToBottom();
     const answer = await activeSession.askQuestion(input);
-    if (reply.isConnected && answer) { renderChatMessage(reply, answer); chatLog.scrollTop = chatLog.scrollHeight; }
+    if (reply.isConnected && answer) {
+      renderChatMessage(reply, answer);
+      scrollChatToBottom({ smooth: true });
+    }
   }
+
+  chatLog.addEventListener('scroll', syncChatScrollButton, { passive: true });
+  chatScrollBtn?.addEventListener('click', () => scrollChatToBottom({ smooth: true }));
 
   function updateFormCategories(selected) {
     const categories = fields.type.value === 'income' ? incomeCategories : expenseCategories;
@@ -573,6 +604,7 @@ export function mountApp({
     chatLog.replaceChildren();
     appendChatMessage('assistant', { text: `You’re using ${activeSession.mode === 'personal' ? 'your personal ledger' : 'the sample ledger'}. Ask about cashflow, compare periods, check goals, feasibility, or alerts — type “help” for all commands.` });
     questionInput.value = '';
+    scrollChatToBottom();
   });
   activeSession.addEventListener('notice', (e) => showNotice(e.detail.message));
   activeSession.addEventListener('overspending-alert', (e) => {

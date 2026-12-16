@@ -10,7 +10,7 @@ const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
 const web = join(project, 'web');
 const dist = join(project, 'dist');
 const icons = [
-  'arrow-down-left', 'arrow-up-right', 'calendar-days', 'car-front', 'chevron-down',
+  'arrow-down', 'arrow-down-left', 'arrow-up-right', 'calendar-days', 'car-front', 'chevron-down',
   'coffee', 'database', 'download', 'house', 'layout-grid', 'list', 'message-circle',
   'piggy-bank', 'plus', 'receipt-text', 'send', 'share', 'shield-check', 'shopping-bag',
   'sparkles', 'target', 'trash-2', 'triangle-alert', 'wallet', 'wifi-off', 'x', 'zap',
