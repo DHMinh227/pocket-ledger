@@ -6,10 +6,17 @@ import { LedgerClient } from './db/client.js';
 import { WorkspaceSession } from './session.js';
 import { createDialogController, el } from './ui/dom.js';
 import { setupDataPanel } from './ui/data-panel.js';
+import { setupPwaController } from './ui/pwa.js';
 
 const preferencesKey = 'pocket-ledger:mode';
 const legacySampleKey = 'pocket-ledger:entries:sample';
 const ledgerKey = (mode) => `pocket-ledger:entries:${mode === 'sample' ? 'sample-v2' : mode}`;
+
+function parseRouteTab(hash = '') {
+  if (hash === '#transactions') return 'transactions';
+  if (hash === '#chat' || hash === '#ledger-chat') return 'chat';
+  return 'overview';
+}
 
 /** Reads legacy localStorage arrays once on first boot without modifying or deleting any keys. */
 export function readLegacyBrowserData(storage = globalThis.localStorage) {
@@ -44,6 +51,9 @@ export function mountApp({
   const $ = (id) => doc.getElementById(id);
   const [periodSelect, modeSelect, typeSelect, chatLog, questionInput, matchesDialog, transactionDialog, transactionForm] =
     ['period', 'ledger-mode', 'transaction-type', 'chat-log', 'question', 'matches-dialog', 'transaction-dialog', 'transaction-form'].map($);
+  const appShell = $('app-shell');
+  const mobileAddButton = $('mobile-add-transaction');
+  const mobileBackupsButton = $('mobile-data-backups');
   const fields = transactionForm.elements;
   const iconSprite = new URL('./icons.svg', import.meta.url);
   const node = (tag, className = '', text = null) => el(tag, className, text, doc);
@@ -56,6 +66,7 @@ export function mountApp({
 
   let editingDraft = null;
   let noticeTimer;
+  let activeMobileTab = parseRouteTab(win.location?.hash || '');
 
   function icon(name) {
     const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -76,14 +87,22 @@ export function mountApp({
     noticeTimer = win.setTimeout(() => { notice.hidden = true; }, 5500);
   }
 
+  function syncMobileTabState() {
+    if (appShell) appShell.dataset.mobileView = activeMobileTab;
+    doc.querySelectorAll('[data-mobile-tab]').forEach((link) => {
+      if (link.dataset.mobileTab === activeMobileTab) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+  }
+
   function transactionRow(entry, { editable = false, shortDate = false } = {}) {
     const row = node('tr');
     const name = node(editable ? 'button' : 'span', 'transaction-label');
     if (editable) Object.assign(name, { type: 'button', title: `Edit ${entry.description}` }).dataset.entryId = entry.id;
     const mark = node('span', `row-icon ${entry.type}`);
     mark.append(icon(categoryInfo(entry.category).icon));
-    const label = node('span', '', entry.description);
-    label.append(node('span', 'mobile-category', entry.category));
+    const label = node('span', 'transaction-copy', entry.description);
+    label.append(node('span', 'mobile-category', `${entry.category} · ${displayDate(entry.date, shortDate)}`));
     name.append(mark, label);
     const nameCell = node('td');
     nameCell.append(name);
@@ -99,12 +118,14 @@ export function mountApp({
   function syncInteractiveControls() {
     const interactive = activeSession.interactive;
     $('add-transaction').disabled = !interactive;
+    if (mobileAddButton) mobileAddButton.disabled = !interactive;
     modeSelect.disabled = !interactive;
     periodSelect.disabled = !interactive;
     typeSelect.disabled = !interactive;
     questionInput.disabled = !interactive;
     $('chat-form').querySelector('[type="submit"]').disabled = !interactive;
     $('data-backups').disabled = !interactive;
+    if (mobileBackupsButton) mobileBackupsButton.disabled = !interactive;
     if (!interactive) {
       $('transactions-prev').disabled = true;
       $('transactions-next').disabled = true;
@@ -124,6 +145,7 @@ export function mountApp({
       if (link.dataset.view === activeSession.view) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
+    syncMobileTabState();
 
     periodSelect.replaceChildren(new win.Option('All dates', ''), ...activeSession.months.map((m) => new win.Option(displayMonth(m), m)));
     periodSelect.value = activeSession.period;
@@ -337,7 +359,9 @@ export function mountApp({
       submitMutation(() => activeSession.removeTransaction(editingDraft.id));
     }
   });
-  $('add-transaction').addEventListener('click', () => { if (activeSession.ready) openTransaction(); });
+  const handleAddClick = () => { if (activeSession.ready) openTransaction(); };
+  $('add-transaction').addEventListener('click', handleAddClick);
+  mobileAddButton?.addEventListener('click', handleAddClick);
   cancelButton.addEventListener('click', () => { if (!txDialogCtrl.isBusy()) transactionDialog.close(); });
   fields.type.addEventListener('change', () => updateFormCategories());
   $('transaction-rows').addEventListener('click', (e) => {
@@ -348,13 +372,27 @@ export function mountApp({
       .catch((err) => showNotice(err.message));
   });
 
+  async function applyHashRoute() {
+    const nextTab = parseRouteTab(win.location?.hash || '');
+    const changed = nextTab !== activeMobileTab;
+    activeMobileTab = nextTab;
+    syncMobileTabState();
+    if (nextTab === 'chat') {
+      activeSession.warmUpChat();
+      if (activeSession.view !== 'overview') await activeSession.setView('overview');
+    } else {
+      await activeSession.setView(nextTab);
+    }
+    if (changed) win.scrollTo?.(0, 0);
+  }
+
   const on = (target, ev, fn) => target.addEventListener(ev, () => Promise.resolve(fn()).catch((e) => showNotice(e.message)));
   on($('transactions-prev'), 'click', () => activeSession.goToPage('prev'));
   on($('transactions-next'), 'click', () => activeSession.goToPage('next'));
   on(periodSelect, 'change', () => activeSession.setPeriod(periodSelect.value));
   on(typeSelect, 'change', () => activeSession.setTypeFilter(typeSelect.value));
   on(modeSelect, 'change', () => activeSession.selectMode(modeSelect.value));
-  on(win, 'hashchange', () => activeSession.setView(win.location.hash === '#transactions' ? 'transactions' : 'overview'));
+  on(win, 'hashchange', applyHashRoute);
 
   questionInput.addEventListener('focus', () => activeSession.warmUpChat(), { passive: true });
   $('chat-examples').addEventListener('pointerdown', () => activeSession.warmUpChat(), { passive: true });
@@ -378,18 +416,42 @@ export function mountApp({
     download,
     trigger: $('data-backups'),
   });
+  mobileBackupsButton?.addEventListener('click', () => {
+    if (activeSession.interactive) dataPanel.open();
+  });
+
+  const pwa = setupPwaController({
+    doc,
+    win,
+    installButtons: [$('install-app'), $('mobile-install-app')],
+    offlineStatusEl: $('offline-status'),
+    statusStripEl: $('status-strip'),
+    showNotice,
+  });
 
   async function boot() {
     syncInteractiveControls();
+    syncMobileTabState();
     try {
-      await activeSession.start({ initialView: win.location.hash === '#transactions' ? 'transactions' : 'overview' });
+      const initialTab = parseRouteTab(win.location?.hash || '');
+      activeMobileTab = initialTab;
+      await activeSession.start({ initialView: initialTab === 'transactions' ? 'transactions' : 'overview' });
       syncInteractiveControls();
+      syncMobileTabState();
       $('startup-status').hidden = true;
+      if (initialTab === 'chat') activeSession.warmUpChat();
+
+      const search = String(win.location?.search || '');
+      if (search && new URLSearchParams(search).get('action') === 'add') {
+        openTransaction();
+        win.history?.replaceState?.(null, '', `${win.location?.pathname || './'}${win.location?.hash || ''}`);
+      }
+
       if (registerServiceWorker && 'serviceWorker' in win.navigator) {
         win.navigator.serviceWorker.register('./service-worker.js', { scope: './' }).then(async (reg) => {
           if (!win.navigator.serviceWorker.controller) await win.navigator.serviceWorker.ready;
-          $('offline-status').textContent = reg.active ? 'Offline app is ready' : 'Available offline after this page finishes saving';
-        }).catch(() => { $('offline-status').textContent = 'Offline app cache unavailable · ledger is saved'; });
+          pwa.setServiceWorkerStatus(reg.active ? 'Offline app is ready' : 'Available offline after this page finishes saving');
+        }).catch(() => { pwa.setServiceWorkerStatus('Offline app cache unavailable · ledger is saved'); });
       }
     } catch (error) {
       ownedDatabase?.close?.();
@@ -403,7 +465,7 @@ export function mountApp({
     }
   }
 
-  return { session: activeSession, dataPanel, ready: boot() };
+  return { session: activeSession, dataPanel, pwa, ready: boot() };
 }
 
 if (typeof document !== 'undefined' && document.getElementById?.('transaction-form')) {

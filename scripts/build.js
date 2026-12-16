@@ -4,14 +4,16 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { expenseCategories, incomeCategories } from '../web/ledger.js';
+import { generatePwaIcons } from './pwa-icons.js';
 
 const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
 const web = join(project, 'web');
 const dist = join(project, 'dist');
 const icons = [
   'arrow-down-left', 'arrow-up-right', 'calendar-days', 'car-front', 'chevron-down',
-  'coffee', 'house', 'layout-grid', 'list', 'message-circle', 'piggy-bank',
-  'plus', 'receipt-text', 'send', 'shopping-bag', 'sparkles', 'wallet', 'x', 'zap', 'database', 'shield-check',
+  'coffee', 'database', 'download', 'house', 'layout-grid', 'list', 'message-circle',
+  'piggy-bank', 'plus', 'receipt-text', 'send', 'share', 'shield-check', 'shopping-bag',
+  'sparkles', 'wallet', 'wifi-off', 'x', 'zap',
 ];
 
 function assertBundleExcludes(bundleLabel, metafile, forbidden) {
@@ -115,6 +117,9 @@ unsortedAssets.set('sample-ledger.js', sampleBundle.outputFiles[0].contents);
 unsortedAssets.set('styles.css', cssBundle.outputFiles[0].contents);
 unsortedAssets.set('icons.svg', Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg">${symbols.join('')}</svg>`));
 unsortedAssets.set('favicon.svg', await readFile(join(web, 'favicon.svg')));
+for (const [iconName, pngBytes] of Object.entries(generatePwaIcons())) {
+  unsortedAssets.set(iconName, pngBytes);
+}
 unsortedAssets.set('vendor/sqlite3.wasm', await readFile(join(project, 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm')));
 unsortedAssets.set('antlr4-license.txt', await readFile(join(web, 'antlr4-license.txt')));
 unsortedAssets.set('sample-data-license.txt', await readFile(join(web, 'sample-data-license.txt')));
@@ -134,6 +139,58 @@ for (const [name, contents] of assets) hash.update(`${name}\0${contents.length}\
 const assetPath = `assets/${hash.digest('hex').slice(0, 16)}`;
 const html = template.replaceAll('__ASSET_PATH__', `./${assetPath}`);
 
+const manifest = {
+  id: './',
+  name: 'Pocket Ledger',
+  short_name: 'PocketLedger',
+  description: 'Track your income, expenses, and savings, and ask simple questions about your ledger.',
+  start_url: './',
+  scope: './',
+  display: 'standalone',
+  background_color: '#f5f5fa',
+  theme_color: '#1e1d33',
+  icons: [
+    {
+      src: `./${assetPath}/pwa-192x192.png`,
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: `./${assetPath}/pwa-512x512.png`,
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: `./${assetPath}/pwa-maskable-512x512.png`,
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+  ],
+  shortcuts: [
+    {
+      name: 'Add transaction',
+      short_name: 'Add',
+      description: 'Record a new income or expense entry',
+      url: './?action=add#overview',
+    },
+    {
+      name: 'Transactions',
+      short_name: 'History',
+      description: 'Browse and filter your ledger entries',
+      url: './#transactions',
+    },
+    {
+      name: 'Ledger chat',
+      short_name: 'Chat',
+      description: 'Ask questions about your spending and savings',
+      url: './#chat',
+    },
+  ],
+};
+
 const existingDist = await realpath(dist).catch((error) => {
   if (error.code !== 'ENOENT') throw error;
   return null;
@@ -148,9 +205,10 @@ await Promise.all([...assets].map(async ([name, contents]) => {
   await writeFile(destination, contents);
 }));
 await writeFile(join(dist, 'index.html'), html);
+await writeFile(join(dist, 'manifest.webmanifest'), `${JSON.stringify(manifest, null, 2)}\n`);
 const release = assetPath.split('/').at(-1);
 const precacheAssets = [...assets.keys()].filter((name) => !name.endsWith('.txt'));
-const precache = ['./', './index.html', ...precacheAssets.map((name) => `./${assetPath}/${name}`)];
+const precache = ['./', './index.html', './manifest.webmanifest', ...precacheAssets.map((name) => `./${assetPath}/${name}`)];
 const serviceWorker = (await readFile(join(web, 'service-worker.js'), 'utf8'))
   .replace('__RELEASE__', release).replace('__PRECACHE__', JSON.stringify(precache));
 await writeFile(join(dist, 'service-worker.js'), serviceWorker);

@@ -1,8 +1,17 @@
 # Pocket Ledger
 
-Pocket Ledger is a desktop web money tracker with a local SQLite database and a rule-based ANTLR chat. It starts with 149 fictional transactions. Switch the **Active ledger** to **My ledger** to start recording your own. Entries, calculations, and chat work offline after the first successful load. No mobile app is included.
+Pocket Ledger is an installable desktop and mobile Progressive Web App (PWA) money tracker with a local SQLite database and a rule-based ANTLR chat. It starts with 149 fictional transactions. Switch the **Active ledger** to **My ledger** to start recording your own. Entries, calculations, and chat work offline after the first successful load.
 
 **Data & backups** provides unified **Export data… / Import data…** across standard `.zip` (`backup.json` + `transactions.csv`), 7-Zip/WinRAR AES-256 password `.zip`, high-security `.pledger`, and CSV spreadsheets (`.csv`, `.zip`, password `.zip`, `.csv.pledger`, `.csv.gz`), plus automatic local checkpoints, deleted-entry recovery, and retained edit history.
+
+## Install on mobile (Android & iOS)
+
+No Android Studio or app store build is needed. Host the built static app over HTTPS and open it on your phone:
+
+- **Android (Chrome / Edge)**: Tap **Install** in the top bar (or browser menu → **Install app**). Pocket Ledger installs to your home screen with app shortcuts and runs full-screen offline.
+- **iPhone / iPad (Safari)**: Tap **Install** in the top bar for the guided steps, or tap Safari's **Share** button → **Add to Home Screen**.
+
+All mobile entries stay stored locally in SQLite on your phone. Use **Backups → Export data… / Import data…** whenever you want to move or merge records between your phone and desktop.
 
 ## Run locally
 

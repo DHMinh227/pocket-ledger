@@ -2,17 +2,25 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Track your income, expenses, and savings, and ask simple questions about your ledger.">
-  <meta name="theme-color" content="#1c1b30">
+  <meta name="theme-color" content="#1e1d33">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PocketLedger">
+  <meta property="og:title" content="Pocket Ledger">
+  <meta property="og:description" content="Track your income, expenses, and savings, and ask simple questions about your ledger.">
   <title>Pocket Ledger</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="__ASSET_PATH__/apple-touch-icon.png">
   <link rel="icon" href="__ASSET_PATH__/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="__ASSET_PATH__/styles.css">
   <script type="module" src="__ASSET_PATH__/app.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
-  <div class="shell">
+  <div class="shell" id="app-shell" data-mobile-view="overview">
     <aside class="sidebar">
       <div class="brand">
         <span class="brand-mark" data-icon="wallet"></span>
@@ -21,9 +29,9 @@
       <nav class="nav" aria-label="Main navigation">
         <a class="nav-link" href="#overview" data-view="overview" aria-current="page"><span data-icon="layout-grid"></span><span>Overview</span></a>
         <a class="nav-link" href="#transactions" data-view="transactions"><span data-icon="list"></span><span>Transactions</span></a>
-        <a class="nav-link mobile-chat-link" href="#ledger-chat"><span data-icon="message-circle"></span><span>Chat</span></a>
       </nav>
       <button type="button" id="data-backups" class="nav-link data-nav" disabled><span data-icon="database"></span><span>Data &amp; backups</span></button>
+      <button type="button" id="install-app" class="nav-link install-nav" hidden disabled><span data-icon="download"></span><span>Install app</span></button>
       <div class="ledger-picker">
         <label for="ledger-mode">Active ledger</label>
         <div class="select-wrap ledger-select">
@@ -35,6 +43,10 @@
         </div>
         <p><span data-icon="shield-check"></span> Your ledger, on your device</p>
       </div>
+      <button type="button" id="mobile-install-app" class="mobile-install-btn" hidden disabled aria-label="Install app">
+        <span data-icon="download"></span>
+        <span>Install</span>
+      </button>
     </aside>
 
     <main id="main" class="workspace">
@@ -55,7 +67,7 @@
 
       <div id="notice" class="notice" role="status" hidden></div>
       <div id="startup-status" class="startup-status" role="status">Opening your local ledger…</div>
-      <div class="status-strip" aria-live="polite">
+      <div class="status-strip" id="status-strip" aria-live="polite">
         <span><i class="status-dot"></i><strong id="ledger-status">Opening database…</strong><small id="ledger-count"></small></span>
         <span id="offline-status">Preparing offline access</span>
       </div>
@@ -155,6 +167,28 @@
         </section>
       </div>
     </main>
+
+    <nav class="bottom-nav" id="mobile-nav" aria-label="Mobile navigation">
+      <a class="bottom-tab" href="#overview" data-mobile-tab="overview" aria-current="page">
+        <span data-icon="layout-grid"></span>
+        <span>Overview</span>
+      </a>
+      <a class="bottom-tab" href="#transactions" data-mobile-tab="transactions">
+        <span data-icon="list"></span>
+        <span>History</span>
+      </a>
+      <button type="button" id="mobile-add-transaction" class="bottom-add" aria-label="New transaction" disabled>
+        <span data-icon="plus"></span>
+      </button>
+      <a class="bottom-tab" href="#chat" data-mobile-tab="chat">
+        <span data-icon="message-circle"></span>
+        <span>Chat</span>
+      </a>
+      <button type="button" id="mobile-data-backups" class="bottom-tab" disabled>
+        <span data-icon="database"></span>
+        <span>Backups</span>
+      </button>
+    </nav>
   </div>
 
   <dialog id="matches-dialog" aria-labelledby="matches-title" aria-describedby="matches-count">
