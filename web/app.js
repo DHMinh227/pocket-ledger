@@ -452,6 +452,8 @@ export function mountApp({
           if (!win.navigator.serviceWorker.controller) await win.navigator.serviceWorker.ready;
           pwa.setServiceWorkerStatus(reg.active ? 'Offline app is ready' : 'Available offline after this page finishes saving');
         }).catch(() => { pwa.setServiceWorkerStatus('Offline app cache unavailable · ledger is saved'); });
+      } else if (registerServiceWorker) {
+        pwa.setServiceWorkerStatus('Saved on this device');
       }
     } catch (error) {
       ownedDatabase?.close?.();

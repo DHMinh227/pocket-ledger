@@ -46,6 +46,18 @@ const WORKER_COMMANDS = {
 };
 
 export const ALLOWED_METHODS = new Set(Object.keys(WORKER_COMMANDS));
+const MUTATING_COMMANDS = new Set([
+  'initialize',
+  'commitImport',
+  'save',
+  'remove',
+  'restore',
+  'checkpoint',
+  'reapplyAmount',
+  'setMode',
+  'selectPersonal',
+  'deleteLedger',
+]);
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object') return false;
@@ -68,6 +80,7 @@ export function createWorkerHandlers(
     transfer = new LedgerTransfer(engine),
     loadSampleLedger = () => import('../sample-ledger.js'),
     loadChat = () => import('../chat.js'),
+    onMutate = null,
   } = {},
 ) {
   let chatModule = null;
@@ -84,7 +97,17 @@ export function createWorkerHandlers(
   }
 
   const deps = { engine, transfer, loadSampleLedger, ensureChat };
-  return Object.fromEntries(Object.entries(WORKER_COMMANDS).map(([name, make]) => [name, make(deps)]));
+  return Object.fromEntries(Object.entries(WORKER_COMMANDS).map(([name, make]) => {
+    const handler = make(deps);
+    if (typeof onMutate === 'function' && MUTATING_COMMANDS.has(name)) {
+      return [name, async (...args) => {
+        const result = await handler(...args);
+        await onMutate(name, result);
+        return result;
+      }];
+    }
+    return [name, handler];
+  }));
 }
 
 /** Creates a serialized, allowlisted, domain-agnostic RPC command dispatcher. */

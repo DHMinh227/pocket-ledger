@@ -457,3 +457,100 @@ test('bootstrapLockedWorker runs sqlite.close then non-destructive pool.pauseVfs
   assert.deepEqual(handlers, { ok: true });
   assert.equal(held.has('pocket-ledger-database'), true);
 });
+
+test('IndexedDB-backed SQLite WASM fallback persists sample and personal ledgers across restarts and only persists on mutations', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { default: sqlite3InitModule } = await import('../node_modules/@sqlite.org/sqlite-wasm/dist/index.mjs');
+  const { openIdbBackedSqlite, openIndexedDbStore } = await import('../web/db/idb-store.js');
+  const { LedgerEngine } = await import('../web/db/engine.js');
+  const { createWorkerHandlers } = await import('../web/db/rpc.js');
+
+  const backingMap = new Map();
+  const fakeIndexedDB = {
+    open() {
+      const req = {};
+      const storeNames = new Set();
+      const db = {
+        objectStoreNames: { contains: (name) => storeNames.has(name) },
+        createObjectStore: (name) => { storeNames.add(name); },
+        transaction(storeName) {
+          const tx = { oncomplete: null, onerror: null, onabort: null };
+          tx.objectStore = () => ({
+            get(key) {
+              const getReq = {};
+              queueMicrotask(() => {
+                getReq.result = backingMap.get(`${storeName}:${key}`);
+                getReq.onsuccess?.();
+              });
+              return getReq;
+            },
+            put(value, key) {
+              queueMicrotask(() => {
+                backingMap.set(`${storeName}:${key}`, value);
+                tx.oncomplete?.();
+              });
+            },
+          });
+          return tx;
+        },
+        close() {},
+      };
+      queueMicrotask(() => {
+        req.result = db;
+        req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  const wasmBinary = readFileSync(new URL('../node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm', import.meta.url));
+  const sqlite3 = await sqlite3InitModule({ wasmBinary, print: () => {}, printErr: () => {} });
+
+  // Session 1: boot empty IndexedDB store, initialize sample + add personal entry
+  const store1 = await openIndexedDbStore({ indexedDB: fakeIndexedDB });
+  const sqlite1 = await openIdbBackedSqlite(sqlite3, store1);
+  const mutateCalls = [];
+  const engine1 = new LedgerEngine(createCachedSqliteAdapter(sqlite1), { checkIntegrityOnOpen: true });
+  await sqlite1.persist();
+  const handlers1 = createWorkerHandlers(engine1, {
+    onMutate: async (name) => {
+      mutateCalls.push(name);
+      await sqlite1.persist();
+    },
+  });
+
+  await handlers1.initialize({ mode: 'sample', personal: [] });
+  await handlers1.save('personal', {
+    id: 'ios-tx-1',
+    date: '2026-12-16',
+    description: 'iPad Coffee',
+    category: 'Food & drink',
+    type: 'expense',
+    amountCents: 550,
+  }, false, null);
+
+  // Read-only commands must not trigger persist()
+  const snapshot1 = await handlers1.workspaceSnapshot('sample', { currentMonth: '2026-12', reselect: true, view: 'overview' });
+  assert.equal(snapshot1.status.records, 149);
+  assert.deepEqual(mutateCalls, ['initialize', 'save']);
+  sqlite1.close();
+  store1.close();
+
+  // Session 2: reopen from IndexedDB bytes -> both sample (149) and personal entry survive intact
+  const store2 = await openIndexedDbStore({ indexedDB: fakeIndexedDB });
+  const sqlite2 = await openIdbBackedSqlite(sqlite3, store2);
+  const engine2 = new LedgerEngine(createCachedSqliteAdapter(sqlite2), { checkIntegrityOnOpen: true });
+  const handlers2 = createWorkerHandlers(engine2);
+
+  const boot2 = handlers2.bootState();
+  assert.equal(boot2.initialized, true);
+  const sampleSnap = handlers2.workspaceSnapshot('sample', { currentMonth: '2026-12', reselect: true, view: 'overview' });
+  assert.equal(sampleSnap.status.records, 149);
+  const personalSnap = handlers2.workspaceSnapshot('personal', { currentMonth: '2026-12', reselect: true, view: 'overview' });
+  assert.equal(personalSnap.summary.spending, 550);
+  assert.equal(personalSnap.transactionsPage.rows[0].description, 'iPad Coffee');
+
+  sqlite2.close();
+  store2.close();
+});
